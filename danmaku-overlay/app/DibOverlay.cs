@@ -114,6 +114,7 @@ public class DibOverlay
     const int HALF_LANES = 12;   // 半屏固定导轨条数，见 RunCore
     int fontSize, maxItems, margin, winW, winH, laneCount, laneH;
     double speed, opacity;
+    int laneGap = 48;   // 同一导轨相邻弹幕的最小间隔（像素），overlay-config.json 的 laneGap，改完即时生效
     string region, feedPath, statsPath, cfgPath;
     bool demo, wantStats;
     int demoInterval;
@@ -314,9 +315,9 @@ public class DibOverlay
             if (demo) MakeDemo(nowMs); else PollFeed();
         }
         if (nowMs - lastAdmitMs >= 70) { lastAdmitMs = nowMs; AdmitAll(); }
-        // 透明度是控制中心拖滑块改的，读文件跟着变就行 —— 不用重启窗口，
+        // 透明度、同轨最小间隔是控制中心/用户改文件后即时生效的显示参数 —— 不用重启窗口，
         // 否则屏上正在飘的弹幕会被清掉，而且弹幕窗会从文件末尾重新接、中间几条就没了
-        if (nowMs - lastCfgMs >= 500) { lastCfgMs = nowMs; PollOpacity(); }
+        if (nowMs - lastCfgMs >= 500) { lastCfgMs = nowMs; PollCfg(); }
         // 统计文件无条件写：控制中心靠它显示"屏上/排队/丢了几条"。
         // 以前挂在 -Stats 上，而控制中心起弹幕窗时不传这个参数，结果面板一直是空的
         if (nowMs - lastStatsMs >= 3000) { lastStatsMs = nowMs; WriteStats(); }
@@ -365,7 +366,7 @@ public class DibOverlay
         for (int i = 0; i < laneCount; i++) {
             Item last = laneLast[i];
             if (last == null) empty.Add(i);
-            else if (last.X + last.W + 48 <= winW) ready.Add(i);
+            else if (last.X + last.W + laneGap <= winW) ready.Add(i);   // 跟上一条留够最小间隔后才能再放
         }
         if (empty.Count > 0) return empty[rand.Next(empty.Count)];
         if (ready.Count > 0) return ready[rand.Next(ready.Count)];
@@ -664,16 +665,20 @@ public class DibOverlay
         return null;
     }
 
-    // 从 overlay-config.json 读透明度。这是唯一一个不用重启就能改的显示参数：
-    // 控制中心写文件，这里每 500ms 读一次，Present() 里 SourceConstantAlpha 立刻跟上
-    void PollOpacity()
+    // 从 overlay-config.json 读不用重启就能改的显示参数（每 500ms 一次）：
+    //   opacity —— 控制中心拖滑块时写文件，Present() 里 SourceConstantAlpha 立刻跟上
+    //   laneGap —— 同一导轨相邻弹幕的最小间隔（像素），只写在配置里、控制中心不展示；
+    //              改完下一次放新弹幕就按新间隔判断（已在屏上的弹幕不受影响）
+    void PollCfg()
     {
         if (string.IsNullOrEmpty(cfgPath)) return;
         try {
             if (!File.Exists(cfgPath)) return;
-            double? v = JsonNumber(File.ReadAllText(cfgPath, Encoding.UTF8), "opacity");
-            if (v == null) return;
-            opacity = Math.Max(0.2, Math.Min(1.0, v.Value));   // 下限跟 config.js 的 OPACITY_MIN 一致
+            string txt = File.ReadAllText(cfgPath, Encoding.UTF8);
+            double? v = JsonNumber(txt, "opacity");
+            if (v != null) opacity = Math.Max(0.2, Math.Min(1.0, v.Value));   // 下限跟 config.js 的 OPACITY_MIN 一致
+            double? g = JsonNumber(txt, "laneGap");
+            if (g != null) laneGap = (int)Math.Max(0, Math.Min(800, Math.Round(g.Value)));
         } catch {
             // 正被控制端写入时可能读到半个文件，保持当前值，下次轮询再试
         }

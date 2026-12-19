@@ -130,7 +130,14 @@ function saveDramaCfg() {
 function saveCfg() {
   try {
     fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.CFG_FILE, JSON.stringify(runtime.overlayCfg, null, 2), 'utf8');
+    // 文件里可能有控制中心不管的字段（如 laneGap：弹幕窗每 0.5 秒直接读文件，控制中心不展示），
+    // 先读旧文件把这类字段带上再写，免得拖一次透明度/改一次字号就把用户手工调的值冲掉
+    let old = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfg.CFG_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) old = parsed;
+    } catch {}
+    fs.writeFileSync(cfg.CFG_FILE, JSON.stringify(Object.assign({}, old, runtime.overlayCfg), null, 2), 'utf8');
   } catch {}
 }
 

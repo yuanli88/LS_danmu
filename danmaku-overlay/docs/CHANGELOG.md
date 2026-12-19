@@ -1615,3 +1615,18 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **效果**：1080p、字号 18（当前配置 margin=48）：`(540-48)/12 = 41` 行距，12 条正好铺满半屏（原来按字号推算是 28 行距、17 条）。
   字号大到均分行距装不下 12 条时，以字号推算行距为准、条数自然减少，避免上下行重叠（如字号 30 时 10 条）。
 - **说明**：轨道数只由渲染端按区域 + 字号决定，不改配置项；运行中的弹幕窗重启后生效。
+
+## 四十六、同轨相邻弹幕最小间隔 laneGap 可配置（2026-12-19）
+
+需求：同一条导轨上相邻弹幕之间加最小间隔距离，值写在配置里、不在控制中心显示，先给默认值用户自行调整。
+
+- **原状**：`DibOverlay.cs` 的 `FreeLane()` 里硬编码 `last.X + last.W + 48 <= winW`，即已有 48px 间隔但不可调。
+- **改动**：
+  - `app/DibOverlay.cs`：新增字段 `int laneGap = 48`；`FreeLane()` 改用 `laneGap`；`PollOpacity()` 更名 `PollCfg()`，
+    每 500ms 读 `overlay-config.json` 时同时解析 `laneGap`（0～800 取整，非法/缺失保持当前值），**改完即时生效、不用重启弹幕窗**。
+  - `app/core/state.js`：`saveCfg()` 先读旧文件再合并写入（旧文件字段 + `runtime.overlayCfg`），保留 `laneGap` 等不归控制中心管的字段，
+    避免控制中心保存一次透明度/字号就把手工调的值冲掉。
+  - `runtime/overlay-config.json`：补 `"laneGap": 48`（默认值 = 原硬编码）。
+  - `README.md`：overlay-config.json 字段说明补 `laneGap`（改文件即时生效）。
+- **说明**：`laneGap` 只作用于「往上一条后面放新弹幕」的时机判断，已在屏上的弹幕不受影响；值越大同轨两条前后间距越大、同屏条数越少。
+  要让 C# 改动生效需重启弹幕窗；`saveCfg()` 的保护逻辑需重启控制端（采集端）后生效，旧进程保存时仍会丢 `laneGap`。
