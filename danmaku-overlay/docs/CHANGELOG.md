@@ -1604,3 +1604,14 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **说明**：字体族仍是硬编码，没有新增配置项；运行中的弹幕窗需重启（控制中心关闭再启动弹幕窗）后生效。
   白色字面 + 黑色模糊阴影的图块渲染方式不变，常规体在浅色画面上的可读性会略弱于粗体，字号 18px 下如觉得发虚可把字号调大一号。
 - **验证**：`node --check app/core/text-clean.js` 通过；`unit.test.js` 11/11 通过；`hasFont=true`，`cleanText('哈哈哈哈[捂脸] 你好😀')` → `"哈哈哈哈 你好"`（msyh.ttc 正常解析）。
+
+## 四十五、半屏固定 12 条导轨（2026-12-19）
+
+需求：半屏（`-Region half`）的导轨调整为 12 条。
+
+- **改动**：`app/DibOverlay.cs` 新增常量 `HALF_LANES = 12`；`RunCore()` 算 `laneH`/`laneCount` 时，`region == "half"` 走单独分支：
+  `laneH = max(ceil(fontSize × 1.55), (winH - margin) / 12)`，`laneCount = min(12, (winH - margin) / laneH)`。
+  全屏（full）和四分之一屏（quarter）逻辑不变。
+- **效果**：1080p、字号 18（当前配置 margin=48）：`(540-48)/12 = 41` 行距，12 条正好铺满半屏（原来按字号推算是 28 行距、17 条）。
+  字号大到均分行距装不下 12 条时，以字号推算行距为准、条数自然减少，避免上下行重叠（如字号 30 时 10 条）。
+- **说明**：轨道数只由渲染端按区域 + 字号决定，不改配置项；运行中的弹幕窗重启后生效。

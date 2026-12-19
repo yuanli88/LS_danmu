@@ -111,6 +111,7 @@ public class DibOverlay
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
     // ---------------- 配置 ----------------
+    const int HALF_LANES = 12;   // 半屏固定导轨条数，见 RunCore
     int fontSize, maxItems, margin, winW, winH, laneCount, laneH;
     double speed, opacity;
     string region, feedPath, statsPath, cfgPath;
@@ -171,8 +172,18 @@ public class DibOverlay
         if (region == "half") winH = (int)(scrH * 0.5);
         else if (region == "quarter") winH = (int)(scrH * 0.25);
 
-        laneH = (int)Math.Ceiling(fontSize * 1.55);
-        laneCount = Math.Max(1, (winH - margin) / laneH);
+        // 导轨（轨道）条数：默认按字号和区域高度自动铺满（1080p 字号 30 时全屏 21 条）。
+        // 半屏固定 12 条：行距按半屏可用高度均分（12 条正好铺满，比字号推算的 17 条疏）；
+        // 字号大到均分行距装不下时以字号推算的行距为准，条数随之减少，避免上下行重叠
+        int autoLaneH = (int)Math.Ceiling(fontSize * 1.55);
+        if (region == "half") {
+            int fitH = Math.Max(1, (winH - margin) / HALF_LANES);
+            laneH = Math.Max(autoLaneH, fitH);
+            laneCount = Math.Max(1, Math.Min(HALF_LANES, (winH - margin) / laneH));
+        } else {
+            laneH = autoLaneH;
+            laneCount = Math.Max(1, (winH - margin) / laneH);
+        }
         laneLast = new Item[laneCount];
 
         font = new Font("Microsoft YaHei", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
