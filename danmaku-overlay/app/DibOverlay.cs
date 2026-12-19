@@ -175,7 +175,7 @@ public class DibOverlay
         laneCount = Math.Max(1, (winH - margin) / laneH);
         laneLast = new Item[laneCount];
 
-        font = new Font("Microsoft YaHei", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
+        font = new Font("Microsoft YaHei", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
 
         CreateWindow();
         CreateSurface();

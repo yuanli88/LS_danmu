@@ -200,7 +200,7 @@ danmaku-overlay/
 | 3 | 上屏冷却 | 同一句话在 `cooldown` 秒内只上一次屏（`runtime/danmaku-config.json`），0 = 关 | `cool` |
 
 文本清洗由 `app/core/text-clean.js` 完成：占位符按 `\[[^\[\]\s]{1,8}\]` 删除；缺字形字符用
-`msyhbd.ttc`（渲染端 `DibOverlay.cs` 用的 Microsoft YaHei Bold）的 cmap 表精确判断，没有字形的码点删掉。
+`msyh.ttc`（渲染端 `DibOverlay.cs` 用的 Microsoft YaHei 常规）的 cmap 表精确判断，没有字形的码点删掉。
 控制中心漏斗里对应显示为「表情」丢条数。
 
 关键词放在冷却**前面**：关键词是「不允许上屏」，冷却只管「本来要上屏的重复内容」，

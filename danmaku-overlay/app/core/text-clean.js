@@ -5,7 +5,7 @@
 // 两个来源共用这一层（collector.js 的 pushText、collector-drama.js 的 pushDramaItem）：
 //   1) 抖音直播弹幕的 content 里，表情只是 `[捂脸]`、`[流泪]` 这种文本占位符，协议不带图片；
 //      短剧弹幕文本里也会出现同类占位符。整段删掉占位符本身，保留其余文字。
-//   2) 渲染端 DibOverlay.cs 用 GDI+ 画 "Microsoft YaHei" Bold（msyhbd.ttc），
+//   2) 渲染端 DibOverlay.cs 用 GDI+ 画 "Microsoft YaHei" 常规（msyh.ttc），
 //      字体 cmap 里没有的码点（emoji 等）会画成空心方框，看起来就是「口口口口」。
 //      这里直接读字体文件的 cmap 判断有没有字形，没有的字符删掉，避免上屏变方框。
 //
@@ -14,10 +14,11 @@
 const fs = require('fs');
 const path = require('path');
 
-// 与 DibOverlay.cs 的字体保持一致：Font("Microsoft YaHei", ..., Bold)
+// 与 DibOverlay.cs 的字体保持一致：Font("Microsoft YaHei", ..., Regular)
+// 常规体优先 msyh.ttc；粗体文件留作候选兜底（同族 cmap 覆盖基本一致）
 const FONT_CANDIDATES = [
-  path.join(process.env.SystemRoot || 'C:\\Windows', 'Fonts', 'msyhbd.ttc'),
   path.join(process.env.SystemRoot || 'C:\\Windows', 'Fonts', 'msyh.ttc'),
+  path.join(process.env.SystemRoot || 'C:\\Windows', 'Fonts', 'msyhbd.ttc'),
 ];
 
 // 表情占位符：方括号 + 1~8 个非空白字符，例如 [捂脸] [流泪] [666] [kisskiss] [不失礼貌的微笑]

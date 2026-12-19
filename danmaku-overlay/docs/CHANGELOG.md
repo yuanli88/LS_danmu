@@ -1592,3 +1592,15 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **验证**：`npm run check` 24 个 JS 文件通过；`npm test` 11/11（新增 text-clean 单测）；冒烟测试 `[捂脸]` 整条丢弃、混合弹幕保留文字、
   emoji 删除；用真实历史 774 条弹幕回放：247 条含表情/emoji，清洗后残留 0，其中 21 条整条丢弃；隔离实例旁听 25 秒真实弹幕落盘无占位符/emoji。
 - **说明**：线上正在跑的采集端是旧进程，重启后生效（代码已落盘）。
+
+## 四十四、弹幕字体改为微软雅黑常规（2026-12-19）
+
+需求：弹幕当前用的是 `Microsoft YaHei` 粗体，用户要求改为**微软雅黑常规**。
+
+- **改动**：
+  - `app/DibOverlay.cs`：`new Font("Microsoft YaHei", fontSize, FontStyle.Bold, ...)` → `FontStyle.Regular`（唯一渲染入口，字号仍由 `-FontSize` 传入）。
+  - `app/core/text-clean.js`：`FONT_CANDIDATES` 顺序改为 `msyh.ttc`（常规）优先、`msyhbd.ttc` 兜底，注释同步；字形覆盖判断跟随渲染字体。
+  - `README.md`：文本清洗说明里的字体文件改为 `msyh.ttc`（Microsoft YaHei 常规）。
+- **说明**：字体族仍是硬编码，没有新增配置项；运行中的弹幕窗需重启（控制中心关闭再启动弹幕窗）后生效。
+  白色字面 + 黑色模糊阴影的图块渲染方式不变，常规体在浅色画面上的可读性会略弱于粗体，字号 18px 下如觉得发虚可把字号调大一号。
+- **验证**：`node --check app/core/text-clean.js` 通过；`unit.test.js` 11/11 通过；`hasFont=true`，`cleanText('哈哈哈哈[捂脸] 你好😀')` → `"哈哈哈哈 你好"`（msyh.ttc 正常解析）。
