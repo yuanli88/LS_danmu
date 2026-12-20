@@ -1,8 +1,9 @@
 // GpuOverlay.cs - GPU danmaku overlay engine (P2: parity port of DibOverlay.cs).
 //
 // D3D11 + Direct2D 1.1 + DirectComposition on a bare Win32 window
-// (WS_POPUP|WS_VISIBLE, ex = NOREDIRECTIONBITMAP|TOPMOST|TOOLWINDOW|NOACTIVATE|
-// TRANSPARENT, WM_NCHITTEST -> HTTRANSPARENT). Pure .NET Framework COM interop
+// (WS_POPUP|WS_VISIBLE, ex = NOREDIRECTIONBITMAP|LAYERED|TOPMOST|TOOLWINDOW|
+// NOACTIVATE|TRANSPARENT + SetLayeredWindowAttributes(0,255,LWA_ALPHA),
+// WM_NCHITTEST -> HTTRANSPARENT). Pure .NET Framework COM interop
 // and P/Invoke, no third-party packages. Compiled by Windows PowerShell 5.1
 // Add-Type -Path ... -ReferencedAssemblies 'System.Drawing' (C# 5).
 //
@@ -416,6 +417,7 @@ public class GpuOverlay
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetLayeredWindowAttributes(IntPtr h, uint crKey, byte bAlpha, uint flags);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibrary(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)] static extern IntPtr GetProcAddress(IntPtr module, string procName);
@@ -447,6 +449,13 @@ public class GpuOverlay
     const uint WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000;
     const uint WS_EX_TRANSPARENT = 0x00000020, WS_EX_TOPMOST = 0x00000008, WS_EX_TOOLWINDOW = 0x00000080;
     const uint WS_EX_NOACTIVATE = 0x08000000, WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+    // WS_EX_LAYERED + WS_EX_TRANSPARENT is the pair the system honours for
+    // cross-process click-through; TRANSPARENT alone (or HTTRANSPARENT) only
+    // falls through same-thread windows. DComp allows a layered target window
+    // (CreateTargetForHwnd) and a composition swapchain is not bound to the
+    // HWND, so the flip-model restriction does not apply here.
+    const uint WS_EX_LAYERED = 0x00080000;
+    const uint LWA_ALPHA = 0x00000002;
     const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
     const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
@@ -728,10 +737,16 @@ public class GpuOverlay
         ushort atom = RegisterClassEx(ref wc);
         if (atom == 0) throw new Exception("RegisterClassEx failed err=" + Marshal.GetLastWin32Error());
 
-        uint ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        uint ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
         hwnd = CreateWindowEx(ex, cls, "danmaku-gpu", WS_POPUP | WS_VISIBLE, 0, 0, winW, winH,
             IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
         if (hwnd == IntPtr.Zero) throw new Exception("CreateWindowEx failed err=" + Marshal.GetLastWin32Error());
+        // A layered window is not composed until its attributes are set once.
+        // bAlpha=255 changes nothing visually: DComp still owns the pixels and
+        // the real opacity is applied by the effect group / per-tile DrawBitmap.
+        if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)) {
+            throw new Exception("SetLayeredWindowAttributes failed err=" + Marshal.GetLastWin32Error());
+        }
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
     }
 
@@ -742,7 +757,7 @@ public class GpuOverlay
         VLog("window", string.Format(CultureInfo.InvariantCulture,
             "hwnd=0x{0:X} style=0x{1:X8} exstyle=0x{2:X8}", hwnd.ToInt64(), st, ex));
         VLog("window", string.Format(CultureInfo.InvariantCulture,
-            "style POPUP={0} VISIBLE={1} | ex NOREDIRECTIONBITMAP={2} TOPMOST={3} TOOLWINDOW={4} NOACTIVATE={5} TRANSPARENT={6} LAYERED={7}",
+            "style POPUP={0} VISIBLE={1} | ex NOREDIRECTIONBITMAP={2} TOPMOST={3} TOOLWINDOW={4} NOACTIVATE={5} TRANSPARENT={6} LAYERED={7} (LAYERED+TRANSPARENT required for cross-process click-through)",
             (st & 0x80000000L) != 0, (st & 0x10000000L) != 0, (ex & 0x00200000L) != 0, (ex & 0x8L) != 0,
             (ex & 0x80L) != 0, (ex & 0x08000000L) != 0, (ex & 0x20L) != 0, (ex & 0x00080000L) != 0));
         IntPtr fg = GetForegroundWindow();
@@ -752,11 +767,15 @@ public class GpuOverlay
         int cx = winW / 2, cy = winH / 2;
         IntPtr lparam = (IntPtr)((cy << 16) | (cx & 0xFFFF));
         IntPtr ht = SendMessage(hwnd, WM_NCHITTEST, IntPtr.Zero, lparam);
-        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "SendMessage(WM_NCHITTEST,{0},{1}) -> {2} (HTTRANSPARENT=-1: {3})",
+        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "SendMessage(WM_NCHITTEST,{0},{1}) -> {2} (HTTRANSPARENT=-1: {3}; same-thread only, not a click-through proof)",
             cx, cy, ht.ToInt64(), ht.ToInt64() == -1));
+        // NOTE: same-thread WindowFromPoint is NOT a cross-process proof (HTTRANSPARENT
+        // falls through same-thread windows). Kept for logging only; the real
+        // check is the foreign-process hitprobe in tools/gpu-probe/run-gpu-probe.ps1.
         POINT pt; pt.X = cx; pt.Y = cy;
         IntPtr wfp = WindowFromPoint(pt);
-        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "WindowFromPoint({0},{1}) -> hwnd=0x{2:X} isSelf={3}", cx, cy, wfp.ToInt64(), wfp == hwnd));
+        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "WindowFromPoint({0},{1}) -> hwnd=0x{2:X} isSelf={3} (same-thread, informational)",
+            cx, cy, wfp.ToInt64(), wfp == hwnd));
     }
 
     IntPtr WndProc(IntPtr h, uint msg, IntPtr wp, IntPtr lp)

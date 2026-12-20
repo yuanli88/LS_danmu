@@ -286,6 +286,87 @@ try {
 }
 
 # ---------------------------------------------------------------------------
+# Cross-process click-through check: a SEPARATE powershell process waits for
+# the overlay window, then calls WindowFromPoint at several screen points while
+# the overlay is on screen. Same-process / same-thread WindowFromPoint is not
+# a valid test (HTTRANSPARENT falls through only for same-thread windows), so
+# this child process is the closest proxy for a real click from another app.
+# ---------------------------------------------------------------------------
+$hitScriptPath = Join-Path $rtFull 'hitprobe.ps1'
+$hitOut = Join-Path $rtFull 'hitprobe-result.txt'
+$hitSrc = @'
+param([int]$TimeoutMs = 8000, [string]$OutFile = "")
+$ErrorActionPreference = 'Stop'
+$cs = @"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class HitProbe
+{
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtrW(IntPtr h, int idx);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
+
+    public static void Run(int timeoutMs, string outFile)
+    {
+        StringBuilder sb = new StringBuilder();
+        Stopwatch sw = Stopwatch.StartNew();
+        IntPtr h = IntPtr.Zero;
+        while (sw.ElapsedMilliseconds < timeoutMs) {
+            h = FindWindowW("DanmakuGpuOverlay", "danmaku-gpu");
+            if (h != IntPtr.Zero) break;
+            Thread.Sleep(100);
+        }
+        if (h == IntPtr.Zero) {
+            sb.AppendLine("found=0");
+            File.WriteAllText(outFile, sb.ToString(), new UTF8Encoding(false));
+            return;
+        }
+        sb.AppendLine("found=1 pid=" + Process.GetCurrentProcess().Id);
+        Thread.Sleep(1200);   // let the render thread present at least a few frames
+        long ex = GetWindowLongPtrW(h, -20).ToInt64();
+        sb.AppendLine("hwnd=0x" + h.ToInt64().ToString("X") + " exstyle=0x" + ex.ToString("X8") +
+            " layered=" + ((ex & 0x00080000L) != 0) +
+            " transparent=" + ((ex & 0x00000020L) != 0) +
+            " noredirection=" + ((ex & 0x00200000L) != 0));
+        int w = GetSystemMetrics(0), hgt = GetSystemMetrics(1);
+        int[] xs = new int[] { w / 2, w / 4, w * 3 / 4 };
+        int[] ys = new int[] { hgt / 2, hgt / 4, hgt / 2 };
+        for (int i = 0; i < xs.Length; i++) {
+            POINT pt; pt.X = xs[i]; pt.Y = ys[i];
+            IntPtr wfp = WindowFromPoint(pt);
+            sb.AppendLine("point=" + xs[i] + "," + ys[i] + " wfp=0x" + wfp.ToInt64().ToString("X") + " isSelf=" + (wfp == h));
+        }
+        File.WriteAllText(outFile, sb.ToString(), new UTF8Encoding(false));
+    }
+}
+"@
+Add-Type -TypeDefinition $cs
+[HitProbe]::Run($TimeoutMs, $OutFile)
+'@
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText($hitScriptPath, $hitSrc, $utf8NoBom)
+if (Test-Path -LiteralPath $hitOut) { Remove-Item -LiteralPath $hitOut -Force }
+$hitProc = $null
+try {
+  $hitPsi = New-Object System.Diagnostics.ProcessStartInfo
+  $hitPsi.FileName = 'powershell.exe'
+  $hitPsi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $hitScriptPath + '" -TimeoutMs ' + [string]([Math]::Min([Math]::Max(1000, $Seconds * 1000), 8000)) + ' -OutFile "' + $hitOut + '"'
+  $hitPsi.UseShellExecute = $false
+  $hitPsi.CreateNoWindow = $true
+  $hitProc = [System.Diagnostics.Process]::Start($hitPsi)
+  Write-Host ("[probe] hitprobe child started pid=" + $hitProc.Id + " (foreign-process WindowFromPoint test)")
+} catch {
+  Write-Host ("[probe] WARN hitprobe child failed to start: " + $_.Exception.Message)
+}
+
+# ---------------------------------------------------------------------------
 # Arm helpers
 # ---------------------------------------------------------------------------
 $timeoutMs = [Math]::Max(300, $Seconds * 1000)
@@ -380,6 +461,30 @@ if (Test-Path -LiteralPath $cfgPath) {
 }
 if (-not [string]::IsNullOrWhiteSpace($ShotPath)) {
   Write-Host ("[probe] shot=" + $ShotPath + " exists=" + (Test-Path -LiteralPath $ShotPath))
+}
+
+if ($null -ne $hitProc) {
+  try {
+    if (-not $hitProc.WaitForExit(6000)) {
+      Write-Host "[probe] WARN hitprobe child did not exit in time; killing"
+      try { $hitProc.Kill() } catch { }
+    }
+  } catch { }
+}
+if (Test-Path -LiteralPath $hitOut) {
+  $hitText = [IO.File]::ReadAllText($hitOut, [Text.Encoding]::UTF8)
+  foreach ($line in ($hitText -split "`r?`n")) {
+    if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host ("[probe] hitprobe: " + $line) }
+  }
+  if ($hitText -match 'isSelf=True') {
+    Write-Host "[probe] CLICK-THROUGH: FAIL (foreign-process WindowFromPoint hit the overlay window)"
+  } elseif ($hitText -match 'isSelf=False') {
+    Write-Host "[probe] CLICK-THROUGH: PASS (foreign-process WindowFromPoint skipped the overlay window)"
+  } else {
+    Write-Host "[probe] CLICK-THROUGH: UNKNOWN (no hitprobe samples)"
+  }
+} else {
+  Write-Host "[probe] CLICK-THROUGH: UNKNOWN (hitprobe result file missing)"
 }
 
 exit $code

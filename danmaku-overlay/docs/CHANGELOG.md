@@ -1663,3 +1663,16 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **文档/工具**：`docs/TODO-gpu-rendering.md`、`docs/NOTES-gpu-parity.md`（P2 行为等价清单）、`tools/gpu-probe/run-gpu-probe.ps1`（隔离 runtime 的 GPU 引擎探针：Demo/真实 feed/热更新/截图/初始化失败/定时回退/热键自测）。
 - **验证（主 agent 复验）**：探针 `-Demo -Stats -Seconds 6` exit 0，pacedFps 161–165，13 字段齐全、`renderer=gpu`；`danmaku-dib.ps1 -Renderer gpu` 隔离实例启动正常；`DANMAKU_GPU_SELFTEST_INITFAIL=1` 触发退出码 10 并回退 DIB（stats `renderer=dib`）；`npm test` 12/12、`node tools/check-syntax.js` 24 文件通过。
 - **待人工验收**：真实鼠标点击穿透、F11 全屏视频之上、小黄鸭窗口捕获不含弹幕窗、125%/150% DPI、设备丢失/长时间稳定性、控制中心界面实际切换体验。
+
+## 四十九、修复 GPU 弹幕窗鼠标无法穿透（2026-12-20）
+
+问题：开启 GPU 渲染后，弹幕窗盖住的全屏区域鼠标点不到下方窗口（浏览器/播放器等）。
+
+- **根因**：`GpuOverlay.cs` 只设了 `WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT`。`WS_EX_TRANSPARENT` 单独使用只影响同线程兄弟窗口绘制顺序，`WM_NCHITTEST → HTTRANSPARENT` 也只对**同线程**窗口生效；跨进程穿透依赖「`WS_EX_LAYERED` + `WS_EX_TRANSPARENT`」这一对样式（DIB 版本来就有 `WS_EX_LAYERED`，所以没这问题）。原自检在同线程里 `SendMessage`/`WindowFromPoint`，被 `HTTRANSPARENT` 掩盖，探针“通过”但真实鼠标不通。
+- **修改 `app/GpuOverlay.cs`**：
+  - 窗口扩展样式增加 `WS_EX_LAYERED`（保留 `WS_EX_NOREDIRECTIONBITMAP` 与 `WS_EX_TRANSPARENT`）；创建后调用 `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`（分层窗口不设属性不会被合成；`bAlpha=255` 不改画面，透明度仍由 DComp effect group / 逐图块 alpha 控制；失败按初始化失败处理）。
+  - `CreateTargetForHwnd` 官方允许分层窗口目标；`CreateSwapChainForComposition` 不绑定 HWND，不受 `CreateSwapChainForHwnd` 的 flip-model 限制。
+  - `LogWindowChecks` 的 `SendMessage(WM_NCHITTEST)` / 同线程 `WindowFromPoint` 改为仅记录日志并注明不能作为穿透证明。
+- **探针 `tools/gpu-probe/run-gpu-probe.ps1`**：新增跨进程命中探测（独立 powershell 子进程等窗口出现后等 1.2s，多点 `WindowFromPoint` 并读 `GWL_EXSTYLE`，结束时输出 `CLICK-THROUGH: PASS/FAIL`）。
+- **验证**：修改前探针复现 `CLICK-THROUGH: FAIL`（`isSelf=True`）；修改后 Demo 与真实 feed 两种模式均 `PASS`（`isSelf=False`，`exstyle=0x082800A8 layered=True`），`renderer=gpu`、13 字段齐全、pacedFps 164.6、exit 0；截图像素对比确认弹幕正常上屏（桌面 (20,20,20) → 弹幕 (237,237,237)）；`-SelfTestInitFail` 仍 exit 10，`-SelfTestHotkeyMs` 仍正常退出；`danmaku-dib.ps1 -Renderer gpu` 隔离启动正常；`npm test` 12/12、`node tools/check-syntax.js` 24 文件通过。
+- **待人工验收**：真鼠标点击/拖动/滚动下层窗口、GPU 窗可见性、置顶、F11 全屏视频之上、小黄鸭窗口捕获不含弹幕窗、DPI 125%/150%。

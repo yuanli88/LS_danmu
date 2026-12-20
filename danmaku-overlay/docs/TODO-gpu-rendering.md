@@ -1,6 +1,7 @@
 # TODO：弹幕窗 GPU 渲染（D3D11 + D2D + DirectComposition）
 
 - 状态：**P1/P2/P3 已实现（2026-12-20），待真机人工验收**（透明穿透实鼠标、F11 全屏、小黄鸭窗口捕获、125%/150% DPI、设备丢失重建未实测）
+- 2026-12-20 修复：窗口补 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(0,255,LWA_ALPHA)` 才能跨进程穿透（原 `WS_EX_TRANSPARENT` 单独无效）；探针新增独立进程 `WindowFromPoint` 命中测试（`CLICK-THROUGH: PASS/FAIL`），见 CHANGELOG 第四十九节
 - 日期：2026-12-20
 - 实现进展：
   - `app/GpuOverlay.cs`（1643 行）：D3D11 + Direct2D + DirectComposition 完整引擎；文字图块仍由 GDI+ 生成一次后上传 GPU（未用 DirectWrite，避免重写字体度量），每帧合成/提交走 GPU；帧节奏跟随合成器时钟（本机 164Hz，实测约 161–165fps；不可用或失败回退 90fps 定时）；空闲不重绘/不 Present，出屏时清屏一次；`overlay-stats.json` 带 `renderer:"gpu"`；初始化失败退出码 10。
