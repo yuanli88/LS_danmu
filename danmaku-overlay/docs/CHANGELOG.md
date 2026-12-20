@@ -1733,3 +1733,10 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - 隔离 `danmaku-dib.ps1 -Renderer gpu -Adapter discrete -Feed <隔离目录> -Stats` 跑通：`renderer=gpu`、`adapter=NVIDIA GeForce RTX 4060 Laptop GPU`、`adapterMode=discrete`、空闲期 fps 约 165 不归零、presentedTotal 停在 1（空闲不 Present）。
   - `npm test` 13/13、`node tools/check-syntax.js` 24 文件通过。
 - **后续可选优化（未做）**：将 `MakeTile`/位图上传移出 70ms `AdmitAll` 节拍（预渲染线程或对象池复用上传），消除残余的偶发 10–15ms `Tick` 尖峰；本轮只修帧节奏主因。
+
+## 五十二、控制中心顶栏按钮位置互换（2026-12-20）
+
+需求：控制中心「开始抓弹幕」与「打开抖音」互换位置，短剧播放器页面随之向左位移。
+
+- `app/control.html` 顶栏 `.bar` 内两个按钮 DOM 顺序调整为 `打开抖音` 在前、`开始抓弹幕`（主按钮）在后；短剧模式下 `打开抖音` 本就 `display:none` 隐藏，「开始抓弹幕」直接占最左位。
+- 逻辑、事件绑定、禁用/隐藏规则不变（按 id 绑定，与 DOM 顺序无关）；流程文案「打开抖音 → 挑直播间 → 开始抓弹幕」与新布局一致。
