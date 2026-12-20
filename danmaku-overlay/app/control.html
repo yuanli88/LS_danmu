@@ -446,8 +446,16 @@
         </div>
         <span class="tip">轨道都占满时：排队 = 等有空位再上屏；丢弃 = 直接扔掉不积压</span>
       </div>
+      <div class="row">
+        <span class="k" id="renderer-k">渲染</span>
+        <div class="chips" id="renderers" role="group" aria-labelledby="renderer-k">
+          <button class="chip" data-renderer="dib" aria-pressed="false">DIB</button>
+          <button class="chip" data-renderer="gpu" aria-pressed="false">GPU</button>
+        </div>
+        <span class="tip">GPU 跟随屏幕刷新；切换会重启弹幕窗，初始化失败自动回退 DIB</span>
+      </div>
     </div>
-    <p class="card-tips"><span>字号、流速松手后生效，弹幕窗会重启一下；透明度、满屏策略立刻生效，不用重启。</span></p>
+    <p class="card-tips"><span>字号、流速、渲染方式改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
   </section>
 
   <section class="card" id="sec-filter" aria-labelledby="h-filter">
@@ -653,6 +661,11 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    document.querySelectorAll('#renderers .chip').forEach((b) => {
+      const on = b.dataset.renderer === (cfg.renderer || 'dib');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const fs = $('fs');
     // 正在拖的时候别被每秒的刷新拽回去
     if (document.activeElement !== fs) {
@@ -793,7 +806,12 @@ function paint(s){
     if (ov.dropFull) lostParts.push(`满屏丢弃 ${ov.dropFull}`);
     if (ov.dropQueue) lostParts.push(`队列满 ${ov.dropQueue}`);
     if (ov.dropOld) lostParts.push(`到上限挤掉 ${ov.dropOld}`);
-    ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
+    // stats 里的 renderer 是弹幕窗实际生效的引擎：配置选了 GPU 但回报 DIB = 初始化失败已回退
+    const rn = ov.renderer === 'gpu' ? 'GPU' : ov.renderer === 'dib' ? 'DIB' : '';
+    const rendererTxt = rn
+      ? `，${rn} 渲染${rn === 'DIB' && cfg && cfg.renderer === 'gpu' ? '（GPU 不可用，已回退）' : ''}`
+      : '';
+    ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}${rendererTxt}` +
       (lost ? `，已丢 ${lost} 条（${lostParts.join('，')}）` : '，没丢过');
     $('s-overlay-s').textContent = `屏上 ${ov.onscreen}${cap ? '/' + cap : ''} · 排队 ${ov.queued}`;
     $('s-overlay-s').className = 'm-s' + (lost ? ' warnv' : '');
@@ -1217,7 +1235,7 @@ async function refresh(){
 
 $('b-open').onclick = () => post('/api/open-browser');
 
-// 显示设置：区域三档、字号滑块、透明度滑块。区域和字号改了会重启弹幕窗，透明度即时生效
+// 显示设置：区域三档、渲染方式两档、字号/流速/透明度滑块。区域、字号、流速和渲染方式改了会重启弹幕窗，透明度和满屏策略即时生效
 // 改配置的请求串成一条链，按发生顺序依次落地，不丢补丁（之前 cfgBusy 直接 return 会把后一个改动吞掉）
 let cfgChain = Promise.resolve();
 function applyCfg(patch){
@@ -1238,6 +1256,13 @@ $('queue-policy').onclick = (e) => {
   const b = e.target.closest('button[data-policy]');
   if (!b || b.classList.contains('on')) return;
   applyCfg({ queuePolicy: b.dataset.policy });
+};
+
+// 渲染方式（DIB / GPU）：启动参数，切换后由后端重启弹幕窗
+$('renderers').onclick = (e) => {
+  const b = e.target.closest('button[data-renderer]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ renderer: b.dataset.renderer });
 };
 
 $('fs').oninput = () => {

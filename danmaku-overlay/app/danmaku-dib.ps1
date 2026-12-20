@@ -1,10 +1,15 @@
 ﻿<#
-  弹幕覆盖层 —— 32 位 DIB + UpdateLayeredWindow（唯一的渲染方式）
+  弹幕覆盖层 —— 两种渲染方式，由 -Renderer 选择：
+
+    dib（默认）  32 位 DIB + UpdateLayeredWindow（唯一的老路径，行为不变）
+    gpu          D3D11 + Direct2D/DirectComposition（文字图块仍 GDI+ 生成一次后上传 GPU，
+                 合成/提交跟随屏幕刷新；初始化失败退出码 10 时自动回退 DIB，并打印原因）
 
   每帧要做的事就两件：
     一张内存位图清零 → 把 N 张预先渲染好的文字图块贴上去 → 一次 UpdateLayeredWindow
 
   文字排版、阴影模糊都只在"上屏那一刻"算一次，之后每帧只搬像素。
+  GPU 版把「图块光栅化 + 每帧合成 + 提交」换成 Direct2D/DirectComposition。
 
   原来是跟一版 WPF 的 danmaku.ps1 并列、在控制中心里切换的。那版在 90 条以上
   会掉到 60 帧、单核 87%，已经被这套取代并删掉（见项目记录第十六、十七节）。
@@ -20,7 +25,8 @@ param(
   [string]$Feed = '',          # 弹幕 feed 路径；空 = 默认 runtime\danmaku.jsonl（抖音直播）。stats/config 取同一目录
   [switch]$Stats,
   [int]$DemoInterval = 900,
-  [switch]$Demo
+  [switch]$Demo,
+  [ValidateSet('dib', 'gpu')][string]$Renderer = 'dib'  # 渲染方式；缺省 dib 兼容旧调用
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,7 +51,21 @@ $cfgFile = Join-Path $runtimeDir 'overlay-config.json'
 
 # 渲染器放在 .cs 里单独编译：源码带中文字面量和省略号，走 Add-Type 的字符串通道会被
 # 系统代码页搅坏（实测报"常量中有换行符"）。文件形式 + UTF-8 BOM，编译器直接认。
-Add-Type -Path (Join-Path $PSScriptRoot 'DibOverlay.cs') -ReferencedAssemblies 'System.Drawing'
-
-[DibOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region,
-  [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile, $cfgFile)
+if ($Renderer -eq 'gpu') {
+  # 两个引擎的 Run 参数顺序一致；GPU 初始化失败用退出码 10 表示，回退 DIB 重跑一次
+  Add-Type -Path (Join-Path $PSScriptRoot 'GpuOverlay.cs') -ReferencedAssemblies 'System.Drawing'
+  $code = [GpuOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region,
+    [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile, $cfgFile)
+  if ($code -eq 10) {
+    Write-Output 'GPU 初始化失败，回退 DIB 渲染'
+    Add-Type -Path (Join-Path $PSScriptRoot 'DibOverlay.cs') -ReferencedAssemblies 'System.Drawing'
+    [DibOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region,
+      [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile, $cfgFile)
+  } else {
+    exit $code
+  }
+} else {
+  Add-Type -Path (Join-Path $PSScriptRoot 'DibOverlay.cs') -ReferencedAssemblies 'System.Drawing'
+  [DibOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region,
+    [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile, $cfgFile)
+}

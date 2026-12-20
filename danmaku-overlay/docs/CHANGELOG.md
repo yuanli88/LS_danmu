@@ -1645,3 +1645,21 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - `app/control.html`：显示卡片新增「满屏时：排队 / 丢弃」分段按钮；弹幕窗状态行把 `dropFull` 计入「已丢」并按非零项展示明细。
   - `README.md`、`tools/test/unit.test.js`：配置说明与 `loadOverlayCfg().queuePolicy` 单测同步。
 - **说明**：`queue` 即原有行为（队列上限 60，满后丢最旧的那层 `dropQueue` 仍在）；`drop` 不积压、屏上永远是最新弹幕，代价是高峰时会丢更多。
+
+## 四十八、GPU 渲染方式（D3D11 + D2D + DirectComposition）与 DIB 可切换（2026-12-20）
+
+需求：把弹幕窗的合成/提交从 CPU（DIB + GDI+ + `UpdateLayeredWindow`）迁到 GPU，同时保留原 DIB 路径，可在控制中心切换。
+
+- **新增 `app/GpuOverlay.cs`**（约 1643 行，纯 ASCII、零第三方依赖，`Add-Type` 现场编译）：
+  - 裸 Win32 窗口 `WS_POPUP|WS_VISIBLE` + `WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT`，`WM_NCHITTEST→HTTRANSPARENT` 鼠标穿透，`WS_EX_NOACTIVATE` 不抢焦点，Per-Monitor V2 DPI。
+  - D3D11（硬件）+ `IDXGIFactory2.CreateSwapChainForComposition`（B8G8R8A8_UNORM / 预乘 alpha / FLIP_SEQUENTIAL ×2）+ Direct2D 1.1 位图目标 + DirectComposition visual（`effect group SetOpacity` 整层透明度，失败降级为逐图块 `DrawBitmap(opacity)`）。
+  - 文字图块仍用 GDI+ 生成一次（微软雅黑、含 `Pad=8`、阴影/白字直通转预乘，保持与 DIB 完全一致的宽度/度量），再上传 GPU；每帧只做 D2D 贴图合成与 Present，不再整屏 8MB 拷贝。
+  - 帧节奏跟随合成器时钟：`DCompositionWaitForCompositorClock`（Win11 22000+，本机 164Hz，实测 161–165fps；失败 8 次或 API 不可用回退 90fps 定时等待）；位置仍按经过时间积分，速度与帧率解耦。
+  - 空闲（屏上无弹幕）不重绘/不 Present，从有到无清屏一次；`fps` 统计取合成帧节拍频率，不归零；`overlay-stats.json` 字段与 DIB 一致，`renderer:"gpu"`。
+  - 行为等价：feed 首次跳到末尾、完整行解析、队列上限 60、`queue` 队头阻塞 / `drop` 丢弃、`laneGap`/`queuePolicy` 500ms 热更新、`-Demo`/`-Stats`、`Ctrl+Alt+D`、统计每 3 秒写。初始化失败退出码 **10**；其余错误 2/3/4（EndDraw/Present/Commit）。
+- **`app/danmaku-dib.ps1`**：加 `-Renderer dib|gpu`（默认 `dib`）；`gpu` 返回 10 时打印 `GPU 初始化失败，回退 DIB 渲染`，再编译 `DibOverlay.cs` 改跑 DIB。
+- **`app/core/config.js`**：`RENDERERS=['dib','gpu']`，`loadOverlayCfg().renderer` 默认 `dib`、非法回退；**`app/core/overlay.js`** 启动参数追加 `-Renderer`；**`app/ui/api.js`** `/api/overlay/config` 接收 `renderer`，变化时保存并重启弹幕窗（其它热更新项不变）。
+- **`app/control.html`**：「显示」卡新增「渲染：DIB / GPU」分段控件；状态统计行显示实际渲染器（配置 gpu 但 stats 回报 dib 时标回退）。
+- **文档/工具**：`docs/TODO-gpu-rendering.md`、`docs/NOTES-gpu-parity.md`（P2 行为等价清单）、`tools/gpu-probe/run-gpu-probe.ps1`（隔离 runtime 的 GPU 引擎探针：Demo/真实 feed/热更新/截图/初始化失败/定时回退/热键自测）。
+- **验证（主 agent 复验）**：探针 `-Demo -Stats -Seconds 6` exit 0，pacedFps 161–165，13 字段齐全、`renderer=gpu`；`danmaku-dib.ps1 -Renderer gpu` 隔离实例启动正常；`DANMAKU_GPU_SELFTEST_INITFAIL=1` 触发退出码 10 并回退 DIB（stats `renderer=dib`）；`npm test` 12/12、`node tools/check-syntax.js` 24 文件通过。
+- **待人工验收**：真实鼠标点击穿透、F11 全屏视频之上、小黄鸭窗口捕获不含弹幕窗、125%/150% DPI、设备丢失/长时间稳定性、控制中心界面实际切换体验。

@@ -1,0 +1,1643 @@
+// GpuOverlay.cs - GPU danmaku overlay engine (P2: parity port of DibOverlay.cs).
+//
+// D3D11 + Direct2D 1.1 + DirectComposition on a bare Win32 window
+// (WS_POPUP|WS_VISIBLE, ex = NOREDIRECTIONBITMAP|TOPMOST|TOOLWINDOW|NOACTIVATE|
+// TRANSPARENT, WM_NCHITTEST -> HTTRANSPARENT). Pure .NET Framework COM interop
+// and P/Invoke, no third-party packages. Compiled by Windows PowerShell 5.1
+// Add-Type -Path ... -ReferencedAssemblies 'System.Drawing' (C# 5).
+//
+// Keep this file ASCII-only: all non-ASCII text (demo words) uses \uXXXX escapes.
+//
+// Contract parity with DibOverlay.cs (see docs/NOTES-gpu-parity.md):
+//   Run(fontSize, speed, maxItems, opacity, margin, region, demo, demoInterval,
+//       wantStats, feedPath, statsPath, cfgPath) -> exit code
+//   - window, DPI awareness, lanes, feed cursor/prime/truncate, queue limit 60,
+//     queuePolicy queue (head-of-line) / drop, laneGap, maxItems, opacity byte
+//     quantization (byte)(opacity*255), 120/70/500/3000ms timers, stats file
+//     (renderer = "gpu") and -Stats stdout lines match DibOverlay.cs.
+//   - text tile pipeline is the same GDI+ one as DibOverlay.MakeTile (YaHei
+//     Regular, Pad=8, black text -> r=3 two-pass box blur -> white text ->
+//     premultiplied), then uploaded once per bubble as an ID2D1Bitmap1.
+//   - whole-layer opacity: IDCompositionEffectGroup::SetOpacity on the root
+//     visual with QuantizedAlpha(opacity) = (byte)(opacity*255)/255; if the
+//     effect group cannot be used it degrades to DrawBitmap(opacity=alpha).
+//
+// GPU-specific decisions (user-approved):
+//   - Frame pacing follows the compositor clock: DCompositionWaitForCompositorClock
+//     (dcomp.dll, Win11 22000+) with a 100ms timeout. If the export is missing,
+//     the call throws, or 8 consecutive waits fail/time out, pacing falls back
+//     to a 90fps timer wait (round(1000/90 - used) ms).
+//   - Idle: when no bubble is on screen and the previous frame was already
+//     cleared, the loop neither redraws nor Presents. When the screen goes from
+//     non-empty to empty one clear+Present+Commit is issued. Message loop,
+//     hotkey, config polling, feed polling and stats keep running.
+//   - stats "fps" = paced compositor/timer ticks per real elapsed ms * 1000
+//     (tick frequency), so it tracks the refresh cadence and never drops to 0
+//     while idle. The paced counter is reset only after a successful stats write.
+//   - Positions integrate speed*dt/1000 with dt = real elapsed ms since the
+//     previous tick, independent of the pacing frequency.
+//
+// Exit codes:
+//   0  normal exit (Ctrl+Alt+D hotkey or WM_CLOSE)
+//   10 GPU initialization failed (D3D11 / DXGI / D2D / DComp / window / font);
+//      this is the ONLY case that returns 10 so the launcher can fall back to DIB
+//   2  EndDraw failed (e.g. D2DERR_RECREATE_TARGET)   3  Present failed
+//      (e.g. DXGI_ERROR_DEVICE_REMOVED / RESET)         4  DComp Commit failed
+//
+// Set environment variable DANMAKU_GPU_DEBUG=1 for verbose [gpu] logs.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+// ===========================================================================
+// COM interfaces. Method names carry the 0-based vtable slot (Mxx_) so the
+// layout is auditable. Slots verified against the Windows SDK 10.0.16299
+// headers (d2d1.h / d2d1_1.h / dxgi.h / dxgi1_2.h / dcomp.h).
+// Only the methods that are actually called have real signatures; the rest
+// are slot placeholders that are never invoked.
+// ===========================================================================
+
+[ComImport, Guid("db6f6ddb-ac77-4e88-8253-819df9bbf140"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ID3D11Device { }
+
+[ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIAdapter
+{
+    // IDXGIObject: slots 3..6
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] int M06_GetParent(ref Guid riid, out IDXGIFactory2 parent);
+    // IDXGIAdapter: slot 8 (slot 7 is EnumOutputs)
+    [PreserveSig] IntPtr M07_EnumOutputs();
+    [PreserveSig] int M08_GetDesc(out DXGI_ADAPTER_DESC desc);
+}
+
+[ComImport, Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIDevice
+{
+    // IDXGIObject: slots 3..6
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] IntPtr M06_GetParent();
+    // IDXGIDevice: slot 7
+    [PreserveSig] int M07_GetAdapter(out IDXGIAdapter adapter);
+}
+
+[ComImport, Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIFactory2
+{
+    // IDXGIObject: slots 3..6
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] IntPtr M06_GetParent();
+    // IDXGIFactory: slots 7..11
+    [PreserveSig] IntPtr M07_EnumAdapters();
+    [PreserveSig] IntPtr M08_MakeWindowAssociation();
+    [PreserveSig] IntPtr M09_GetWindowAssociation();
+    [PreserveSig] IntPtr M10_CreateSwapChain();
+    [PreserveSig] IntPtr M11_CreateSoftwareAdapter();
+    // IDXGIFactory1: slots 12..13
+    [PreserveSig] IntPtr M12_EnumAdapters1();
+    [PreserveSig] IntPtr M13_IsCurrent();
+    // IDXGIFactory2: slots 14..23 placeholders, slot 24 = CreateSwapChainForComposition
+    [PreserveSig] IntPtr M14_IsWindowedStereoEnabled();
+    [PreserveSig] IntPtr M15_CreateSwapChainForHwnd();
+    [PreserveSig] IntPtr M16_CreateSwapChainForCoreWindow();
+    [PreserveSig] IntPtr M17_GetSharedResourceAdapterLuid();
+    [PreserveSig] IntPtr M18_RegisterStereoStatusWindow();
+    [PreserveSig] IntPtr M19_RegisterStereoStatusEvent();
+    [PreserveSig] IntPtr M20_UnregisterStereoStatus();
+    [PreserveSig] IntPtr M21_RegisterOcclusionStatusWindow();
+    [PreserveSig] IntPtr M22_RegisterOcclusionStatusEvent();
+    [PreserveSig] IntPtr M23_UnregisterOcclusionStatus();
+    [PreserveSig] int M24_CreateSwapChainForComposition([MarshalAs(UnmanagedType.IUnknown)] object device,
+        ref DXGI_SWAP_CHAIN_DESC1 desc, IntPtr restrictToOutput, out IDXGISwapChain1 swapChain);
+}
+
+[ComImport, Guid("790a45f7-0d42-4876-983a-0a55cfe6f4aa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGISwapChain1
+{
+    // IDXGIObject: slots 3..6
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] IntPtr M06_GetParent();
+    // IDXGIDeviceSubObject: slot 7
+    [PreserveSig] IntPtr M07_GetDevice();
+    // IDXGISwapChain: slots 8..9
+    [PreserveSig] int M08_Present(uint syncInterval, uint flags);
+    [PreserveSig] int M09_GetBuffer(uint buffer, ref Guid riid, out IntPtr surface);
+}
+
+[ComImport, Guid("bb12d362-daee-4b9a-aa1d-14ba401cfa1f"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ID2D1Factory1
+{
+    // ID2D1Factory: slots 3..16 (placeholders)
+    [PreserveSig] IntPtr M03_ReloadSystemMetrics();
+    [PreserveSig] IntPtr M04_GetDesktopDpi();
+    [PreserveSig] IntPtr M05_CreateRectangleGeometry();
+    [PreserveSig] IntPtr M06_CreateRoundedRectangleGeometry();
+    [PreserveSig] IntPtr M07_CreateEllipseGeometry();
+    [PreserveSig] IntPtr M08_CreateGeometryGroup();
+    [PreserveSig] IntPtr M09_CreateTransformedGeometry();
+    [PreserveSig] IntPtr M10_CreatePathGeometry();
+    [PreserveSig] IntPtr M11_CreateStrokeStyle();
+    [PreserveSig] IntPtr M12_CreateDrawingStateBlock();
+    [PreserveSig] IntPtr M13_CreateWicBitmapRenderTarget();
+    [PreserveSig] IntPtr M14_CreateHwndRenderTarget();
+    [PreserveSig] IntPtr M15_CreateDxgiSurfaceRenderTarget();
+    [PreserveSig] IntPtr M16_CreateDCRenderTarget();
+    // ID2D1Factory1: slot 17
+    [PreserveSig] int M17_CreateDevice(IDXGIDevice dxgiDevice, out ID2D1Device d2dDevice);
+}
+
+[ComImport, Guid("47dd575d-ac05-4cdd-8049-9b02cd16f44c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ID2D1Device
+{
+    // ID2D1Resource: slot 3
+    [PreserveSig] IntPtr M03_GetFactory();
+    // ID2D1Device: slot 4
+    [PreserveSig] int M04_CreateDeviceContext(int options, out ID2D1DeviceContext ctx);
+}
+
+[ComImport, Guid("a898a84c-3873-4588-b08b-ebbf978df041"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ID2D1Bitmap1 { }
+
+// ID2D1DeviceContext flattened: ID2D1Resource (1 slot: 3) + ID2D1RenderTarget
+// (53 slots: 4..56) + ID2D1DeviceContext's own methods (slots 57..74).
+[ComImport, Guid("e8f7fe7a-191c-466d-ad95-975678bda998"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ID2D1DeviceContext
+{
+    // ---- ID2D1Resource (slot 3) ----
+    [PreserveSig] IntPtr M03_GetFactory();
+    // ---- ID2D1RenderTarget (slots 4..56) ----
+    [PreserveSig] IntPtr M04_CreateBitmap();
+    [PreserveSig] IntPtr M05_CreateBitmapFromWicBitmap();
+    [PreserveSig] IntPtr M06_CreateSharedBitmap();
+    [PreserveSig] IntPtr M07_CreateBitmapBrush();
+    [PreserveSig] IntPtr M08_CreateSolidColorBrush();
+    [PreserveSig] IntPtr M09_CreateGradientStopCollection();
+    [PreserveSig] IntPtr M10_CreateLinearGradientBrush();
+    [PreserveSig] IntPtr M11_CreateRadialGradientBrush();
+    [PreserveSig] IntPtr M12_CreateCompatibleRenderTarget();
+    [PreserveSig] IntPtr M13_CreateLayer();
+    [PreserveSig] IntPtr M14_CreateMesh();
+    [PreserveSig] IntPtr M15_DrawLine();
+    [PreserveSig] IntPtr M16_DrawRectangle();
+    [PreserveSig] IntPtr M17_FillRectangle();
+    [PreserveSig] IntPtr M18_DrawRoundedRectangle();
+    [PreserveSig] IntPtr M19_FillRoundedRectangle();
+    [PreserveSig] IntPtr M20_DrawEllipse();
+    [PreserveSig] IntPtr M21_FillEllipse();
+    [PreserveSig] IntPtr M22_DrawGeometry();
+    [PreserveSig] IntPtr M23_FillGeometry();
+    [PreserveSig] IntPtr M24_FillMesh();
+    [PreserveSig] IntPtr M25_FillOpacityMask();
+    // slot 26: DrawBitmap(bitmap, destRect*, opacity, interpolationMode, srcRect*)
+    [PreserveSig] void M26_DrawBitmap(ID2D1Bitmap1 bitmap, ref D2D1_RECT_F destRect,
+        float opacity, int interpolationMode, IntPtr srcRect);
+    [PreserveSig] IntPtr M27_DrawText();
+    [PreserveSig] IntPtr M28_DrawTextLayout();
+    [PreserveSig] IntPtr M29_DrawGlyphRun();
+    [PreserveSig] IntPtr M30_SetTransform();
+    [PreserveSig] IntPtr M31_GetTransform();
+    [PreserveSig] IntPtr M32_SetAntialiasMode();
+    [PreserveSig] IntPtr M33_GetAntialiasMode();
+    [PreserveSig] IntPtr M34_SetTextAntialiasMode();
+    [PreserveSig] IntPtr M35_GetTextAntialiasMode();
+    [PreserveSig] IntPtr M36_SetTextRenderingParams();
+    [PreserveSig] IntPtr M37_GetTextRenderingParams();
+    [PreserveSig] IntPtr M38_SetTags();
+    [PreserveSig] IntPtr M39_GetTags();
+    [PreserveSig] IntPtr M40_PushLayer();
+    [PreserveSig] IntPtr M41_PopLayer();
+    [PreserveSig] IntPtr M42_Flush();
+    [PreserveSig] IntPtr M43_SaveDrawingState();
+    [PreserveSig] IntPtr M44_RestoreDrawingState();
+    [PreserveSig] IntPtr M45_PushAxisAlignedClip();
+    [PreserveSig] IntPtr M46_PopAxisAlignedClip();
+    [PreserveSig] void M47_Clear(ref D2D1_COLOR_F clearColor);
+    [PreserveSig] void M48_BeginDraw();
+    [PreserveSig] int M49_EndDraw(out long tag1, out long tag2);
+    [PreserveSig] IntPtr M50_GetPixelFormat();
+    [PreserveSig] void M51_SetDpi(float dpiX, float dpiY);
+    [PreserveSig] IntPtr M52_GetDpi();
+    [PreserveSig] IntPtr M53_GetSize();
+    [PreserveSig] IntPtr M54_GetPixelSize();
+    [PreserveSig] IntPtr M55_GetMaximumBitmapSize();
+    [PreserveSig] IntPtr M56_IsSupported();
+    // ---- ID2D1DeviceContext's own methods (slots 57..74) ----
+    // slot 57: CreateBitmap(size, srcData, pitch, bitmapProperties*, bitmap**)
+    [PreserveSig] int M57_CreateBitmap(D2D1_SIZE_U size, IntPtr sourceData, uint pitch,
+        ref D2D1_BITMAP_PROPERTIES1 bitmapProperties, out ID2D1Bitmap1 bitmap);
+    [PreserveSig] IntPtr M58_CreateBitmapFromWicBitmap();
+    [PreserveSig] IntPtr M59_CreateColorContext();
+    [PreserveSig] IntPtr M60_CreateColorContextFromFilename();
+    [PreserveSig] IntPtr M61_CreateColorContextFromWicColorContext();
+    // slot 62: CreateBitmapFromDxgiSurface(surface, bitmapProperties*, bitmap**)
+    [PreserveSig] int M62_CreateBitmapFromDxgiSurface(IntPtr dxgiSurface, ref D2D1_BITMAP_PROPERTIES1 props,
+        out ID2D1Bitmap1 bitmap);
+    [PreserveSig] IntPtr M63_CreateEffect();
+    [PreserveSig] IntPtr M64_CreateGradientStopCollection();
+    [PreserveSig] IntPtr M65_CreateImageBrush();
+    [PreserveSig] IntPtr M66_CreateBitmapBrush();
+    [PreserveSig] IntPtr M67_CreateCommandList();
+    [PreserveSig] IntPtr M68_IsDxgiFormatSupported();
+    [PreserveSig] IntPtr M69_IsBufferPrecisionSupported();
+    [PreserveSig] IntPtr M70_GetImageLocalBounds();
+    [PreserveSig] IntPtr M71_GetImageWorldBounds();
+    [PreserveSig] IntPtr M72_GetGlyphRunWorldBounds();
+    [PreserveSig] void M73_GetDevice(out IntPtr device);
+    [PreserveSig] void M74_SetTarget(ID2D1Bitmap1 image);
+}
+
+// IDCompositionDevice: slots 3..26 (Commit=3 .. CreateEffectGroup=23 .. CheckDeviceState=26)
+[ComImport, Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDCompositionDevice
+{
+    [PreserveSig] int M03_Commit();
+    [PreserveSig] int M04_WaitForCommitCompletion();
+    [PreserveSig] int M05_GetFrameStatistics();
+    [PreserveSig] int M06_CreateTargetForHwnd(IntPtr hwnd, int topmost, out IDCompositionTarget target);
+    [PreserveSig] int M07_CreateVisual(out IDCompositionVisual visual);
+    [PreserveSig] IntPtr M08_CreateSurface();
+    [PreserveSig] IntPtr M09_CreateVirtualSurface();
+    [PreserveSig] IntPtr M10_CreateSurfaceFromHandle();
+    [PreserveSig] IntPtr M11_CreateSurfaceFromHwnd();
+    [PreserveSig] IntPtr M12_CreateTranslateTransform();
+    [PreserveSig] IntPtr M13_CreateScaleTransform();
+    [PreserveSig] IntPtr M14_CreateRotateTransform();
+    [PreserveSig] IntPtr M15_CreateSkewTransform();
+    [PreserveSig] IntPtr M16_CreateMatrixTransform();
+    [PreserveSig] IntPtr M17_CreateTransformGroup();
+    [PreserveSig] IntPtr M18_CreateTranslateTransform3D();
+    [PreserveSig] IntPtr M19_CreateScaleTransform3D();
+    [PreserveSig] IntPtr M20_CreateRotateTransform3D();
+    [PreserveSig] IntPtr M21_CreateMatrixTransform3D();
+    [PreserveSig] IntPtr M22_CreateTransform3DGroup();
+    [PreserveSig] int M23_CreateEffectGroup(out IDCompositionEffectGroup effectGroup);
+    [PreserveSig] IntPtr M24_CreateRectangleClip();
+    [PreserveSig] IntPtr M25_CreateAnimation();
+    [PreserveSig] int M26_CheckDeviceState(out int isValid);
+}
+
+[ComImport, Guid("eacdd04c-117e-4e17-88f4-d1b12b0e3d89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDCompositionTarget
+{
+    [PreserveSig] int M03_SetRoot(IDCompositionVisual visual);
+}
+
+// IDCompositionVisual: slots 3..23 (SetEffect=10, SetClip=13/14, SetContent=15)
+[ComImport, Guid("4d93059d-097b-4651-9a60-f0f25116e2f3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDCompositionVisual
+{
+    [PreserveSig] IntPtr M03_SetOffsetX();
+    [PreserveSig] IntPtr M04_SetOffsetX();
+    [PreserveSig] IntPtr M05_SetOffsetY();
+    [PreserveSig] IntPtr M06_SetOffsetY();
+    [PreserveSig] IntPtr M07_SetTransform();
+    [PreserveSig] IntPtr M08_SetTransform();
+    [PreserveSig] IntPtr M09_SetTransformParent();
+    [PreserveSig] int M10_SetEffect(IDCompositionEffectGroup effect);
+    [PreserveSig] IntPtr M11_SetBitmapInterpolationMode();
+    [PreserveSig] IntPtr M12_SetBorderMode();
+    [PreserveSig] IntPtr M13_SetClip();
+    [PreserveSig] IntPtr M14_SetClip();
+    [PreserveSig] int M15_SetContent([MarshalAs(UnmanagedType.IUnknown)] object content);
+}
+
+// IDCompositionEffectGroup : IDCompositionEffect : IUnknown.
+// Binary order verified by runtime test on this machine's dcomp.dll: slot 3 is
+// SetOpacity(IDCompositionAnimation*) and slot 4 is SetOpacity(float). (The
+// Windows SDK 10.0.16299 header text / Wine IDL list the float overload first;
+// calling slot 3 with a float dies with AccessViolationException, while slot 4
+// returns S_OK and applies the opacity.) We only use the float setter.
+[ComImport, Guid("a7929a74-e6b2-4bd6-8b95-4040119ca34d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDCompositionEffectGroup
+{
+    [PreserveSig] int M03_SetOpacityAnimation(IntPtr animation);
+    [PreserveSig] int M04_SetOpacity(float opacity);
+    [PreserveSig] int M05_SetTransform3D(IntPtr transform3D);
+}
+
+// ===========================================================================
+// Win32 / D2D / DXGI plain structs and delegates (top-level so the COM
+// interface signatures above can reference them). None of these names exist
+// at global scope in DibOverlay.cs (its structs are nested in the class).
+// ===========================================================================
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+[StructLayout(LayoutKind.Sequential)] public struct MSG
+{
+    public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public POINT pt;
+}
+public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct WNDCLASSEX
+{
+    public uint cbSize, style;
+    public WndProcDelegate lpfnWndProc;
+    public int cbClsExtra, cbWndExtra;
+    public IntPtr hInstance, hIcon, hCursor, hbrBackground;
+    public string lpszMenuName, lpszClassName;
+    public IntPtr hIconSm;
+}
+[StructLayout(LayoutKind.Sequential)] public struct D2D1_COLOR_F { public float r, g, b, a; }
+[StructLayout(LayoutKind.Sequential)] public struct D2D1_PIXEL_FORMAT { public int format, alphaMode; }
+[StructLayout(LayoutKind.Sequential)] public struct D2D1_RECT_F { public float left, top, right, bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct D2D1_SIZE_U { public uint width, height; }
+[StructLayout(LayoutKind.Sequential)] public struct D2D1_BITMAP_PROPERTIES1
+{
+    public D2D1_PIXEL_FORMAT pixelFormat;
+    public float dpiX, dpiY;
+    public int bitmapOptions;
+    public IntPtr colorContext;
+}
+[StructLayout(LayoutKind.Sequential)]
+public struct DXGI_SWAP_CHAIN_DESC1
+{
+    public uint Width, Height;
+    public int Format;
+    public int Stereo;
+    public uint SampleDescCount, SampleDescQuality;
+    public uint BufferUsage;
+    public uint BufferCount;
+    public int Scaling;
+    public int SwapEffect;
+    public int AlphaMode;
+    public uint Flags;
+}
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct DXGI_ADAPTER_DESC
+{
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+    public uint VendorId, DeviceId, SubSysId, Revision;
+    public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+    public long AdapterLuid;
+}
+
+// ===========================================================================
+public class GpuOverlay
+{
+    // ---------------- Win32 interop ----------------
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern ushort RegisterClassEx(ref WNDCLASSEX c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowEx(uint exStyle, string cls, string name, uint style,
+        int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW", CharSet = CharSet.Unicode)]
+    static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", EntryPoint = "GetMessageW")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG m);
+    [DllImport("user32.dll", EntryPoint = "DispatchMessageW")] static extern IntPtr DispatchMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern bool PostQuitMessage(int code);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr proc);
+    [DllImport("user32.dll")] static extern bool KillTimer(IntPtr h, IntPtr id);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int idx);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibrary(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)] static extern IntPtr GetProcAddress(IntPtr module, string procName);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint p);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    [DllImport("d3d11.dll", ExactSpelling = true)]
+    static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags,
+        [In, MarshalAs(UnmanagedType.LPArray)] int[] featureLevels, uint featureLevelCount, uint sdkVersion,
+        out ID3D11Device device, out int featureLevel, out IntPtr context);
+    [DllImport("d2d1.dll", ExactSpelling = true)]
+    static extern int D2D1CreateFactory(int factoryType, ref Guid riid, ref int factoryOptions, out ID2D1Factory1 factory);
+    [DllImport("dcomp.dll", ExactSpelling = true)]
+    static extern int DCompositionCreateDevice(IDXGIDevice dxgiDevice, ref Guid iid, out IDCompositionDevice device);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    static extern int CoInitializeEx(IntPtr reserved, uint coInit);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    static extern void CoUninitialize();
+
+    // ---------------- IIDs ----------------
+    static readonly Guid IID_IDXGISurface = new Guid("cafcb56c-6ac3-4889-bf47-9e23bbd260ec");
+    static readonly Guid IID_IDXGIFactory2 = new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
+    static readonly Guid IID_ID2D1Factory1 = new Guid("bb12d362-daee-4b9a-aa1d-14ba401cfa1f");
+    static readonly Guid IID_IDCompositionDevice = new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3");
+
+    // ---------------- constants ----------------
+    const uint WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000;
+    const uint WS_EX_TRANSPARENT = 0x00000020, WS_EX_TOPMOST = 0x00000008, WS_EX_TOOLWINDOW = 0x00000080;
+    const uint WS_EX_NOACTIVATE = 0x08000000, WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+    const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+    const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
+    static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    const uint WM_DESTROY = 0x0002, WM_CLOSE = 0x0010, WM_ERASEBKGND = 0x0014, WM_NCHITTEST = 0x0084;
+    const uint WM_TIMER = 0x0113, WM_HOTKEY = 0x0312;
+    const int D2DERR_RECREATE_TARGET = unchecked((int)0x8899000C);
+    const int DXGI_ERROR_DEVICE_REMOVED = unchecked((int)0x887A0005);
+    const int DXGI_ERROR_DEVICE_RESET = unchecked((int)0x887A0006);
+
+    const int HALF_LANES = 12;       // half region target lane count, same as DibOverlay
+    const int Pad = 8;               // shadow blur margin inside a tile, same as DibOverlay
+
+    // exit codes (10 is reserved for initialization failure)
+    const int EXIT_OK = 0;
+    const int EXIT_INIT_FAILED = 10;
+    const int EXIT_ENDDRAW = 2;
+    const int EXIT_PRESENT = 3;
+    const int EXIT_COMMIT = 4;
+
+    // ---------------- config / hot-reloaded fields ----------------
+    int fontSize, maxItems, margin, winW, winH, laneH, laneCount;
+    double speed, opacity;
+    int laneGap = 48;                // same initial value as DibOverlay; PollCfg updates it
+    string region, feedPath, statsPath, cfgPath;
+    string queuePolicy = "queue";    // same initial value as DibOverlay; PollCfg updates it
+    bool demo, wantStats;
+    int demoInterval;
+
+    // ---------------- window / thread state ----------------
+    IntPtr hwnd;
+    static WndProcDelegate keptProc;   // keep a reference so the delegate is never collected
+    volatile bool running = true;
+    Thread renderThread;
+    volatile int exitCode = EXIT_OK;
+    static bool verbose;
+
+    // ---------------- danmaku state (touched by the render thread only) ----------------
+    class Item {
+        public ID2D1Bitmap1 Bmp;
+        public int W, H;
+        public double X;
+        public int Y, Lane;
+    }
+    class FeedMsg { public string T; }
+    readonly List<Item> items = new List<Item>();
+    readonly List<FeedMsg> queue = new List<FeedMsg>();
+    readonly object queueLock = new object();
+    Item[] laneLast;
+    Random rand = new Random();
+    int dropQueue, dropOld;
+    int dropFull;                    // bubbles dropped because all lanes were busy under queuePolicy=drop
+    long feedPos;
+    bool feedPrimed;
+    int tileFailLogs;
+
+    // pacing / stats counters (render thread only)
+    long pacedFrames, pacedTotal;
+    double statsWindowStartMs, logWindowStartMs, lastFramePeriodMs;
+    double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs, lastCfgMs;
+
+    // ---------------- text tiles ----------------
+    Font font;
+
+    // ---------------- compositor clock pacing ----------------
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    delegate uint WaitForCompositorClockProc(uint count, IntPtr handles, uint timeoutMs);
+    WaitForCompositorClockProc clockWait;
+    bool clockModeOk;
+    int clockFailStreak;
+    long clockFailTotal;
+
+    // ---------------- GPU objects (created and released on the render thread) ----------------
+    ID3D11Device d3dDevice;
+    IntPtr d3dContext;
+    IDXGIDevice dxgiDevice;
+    IDXGIAdapter adapter;
+    IDXGIFactory2 factory2;
+    IDXGISwapChain1 swapChain;
+    IntPtr backbufferSurface;
+    ID2D1Factory1 d2dFactory;
+    ID2D1Device d2dDevice;
+    ID2D1DeviceContext d2dCtx;
+    ID2D1Bitmap1 d2dTarget;
+    IDCompositionDevice dcomp;
+    IDCompositionTarget dcompTarget;
+    IDCompositionVisual dcompVisual;
+    IDCompositionEffectGroup dcompEffect;
+    bool effectOpacityOk;            // true: root visual effect group carries whole-layer opacity
+    float appliedAlpha;              // QuantizedAlpha(opacity), updated on init and by PollCfg
+    string lastBad = "";
+
+    // Same 8 demo words as DibOverlay.MakeDemo (ASCII source, \uXXXX escapes).
+    static readonly string[] demoWords = new string[] {
+        "\u8FD9\u6CE2\u64CD\u4F5C\u53EF\u4EE5",
+        "\u4E3B\u64AD\u4ECA\u5929\u72B6\u6001\u4E0D\u9519",
+        "\u94BB\u77F3\u70B9\u70B9\u70B9",
+        "\u8FD9\u4E2A\u5730\u56FE\u6211\u719F",
+        "\u4E0B\u73ED\u4E86\u660E\u5929\u89C1",
+        "666",
+        "\u521A\u6765\uFF0C\u8BB2\u5230\u54EA\u4E86",
+        "\u8FD9\u4E2A\u8D5B\u5B63\u5200\u76AE\u5341\u8FDE\u53D1"
+    };
+
+    // ---------------- logging ----------------
+    static void LogAlways(string tag, string msg)
+    {
+        try {
+            Console.WriteLine("[gpu] " + tag + ": " + msg);
+            Console.Out.Flush();
+        } catch { }
+    }
+
+    static void VLog(string tag, string msg)
+    {
+        if (!verbose) return;
+        try {
+            Console.WriteLine("[gpu] " + tag + ": " + msg);
+            Console.Out.Flush();
+        } catch { }
+    }
+
+    static string Hex(int hr) { return "0x" + hr.ToString("X8"); }
+
+    // (byte)(opacity * 255) truncation, then float / 255: same byte as DibOverlay's
+    // BLENDFUNCTION.SourceConstantAlpha = (byte)max(0, min(255, (int)(opacity*255))).
+    static float QuantizedAlpha(double op)
+    {
+        int b = (int)(op * 255.0);
+        if (b < 0) b = 0;
+        if (b > 255) b = 255;
+        return b / 255.0f;
+    }
+
+    static void Rel(object o)
+    {
+        if (o == null) return;
+        try { Marshal.ReleaseComObject(o); } catch { }
+    }
+
+    // =============== entry ===============
+    // Signature identical to DibOverlay.Run. Returns the process exit code.
+    public static int Run(int fontSize, double speed, int maxItems, double opacity, int margin,
+                          string region, bool demo, int demoInterval, bool wantStats,
+                          string feedPath, string statsPath, string cfgPath)
+    {
+        GpuOverlay o = new GpuOverlay();
+        o.fontSize = fontSize; o.speed = speed; o.maxItems = maxItems;
+        o.opacity = opacity; o.margin = margin; o.region = region;
+        o.demo = demo; o.demoInterval = demoInterval; o.wantStats = wantStats;
+        o.feedPath = feedPath; o.statsPath = statsPath; o.cfgPath = cfgPath;
+        return o.RunCore();
+    }
+
+    int RunCore()
+    {
+        verbose = Environment.GetEnvironmentVariable("DANMAKU_GPU_DEBUG") == "1";
+
+        EnableDpiAwareness();   // must happen before GetSystemMetrics so sizes are physical pixels
+        timeBeginPeriod(1);     // keep Sleep(1..8) millisecond accurate for timer fallback
+
+        winW = GetSystemMetrics(0);
+        int scrH = GetSystemMetrics(1);
+        winH = scrH;
+        if (region == "half") winH = (int)(scrH * 0.5);
+        else if (region == "quarter") winH = (int)(scrH * 0.25);
+
+        // Lanes: identical formulas to DibOverlay.RunCore.
+        int autoLaneH = (int)Math.Ceiling(fontSize * 1.55);
+        if (region == "half") {
+            int fitH = Math.Max(1, (winH - margin) / HALF_LANES);
+            laneH = Math.Max(autoLaneH, fitH);
+            laneCount = Math.Max(1, Math.Min(HALF_LANES, (winH - margin) / laneH));
+        } else {
+            laneH = autoLaneH;
+            laneCount = Math.Max(1, (winH - margin) / laneH);
+        }
+        laneLast = new Item[laneCount];
+
+        // Config hot-reload fields start from the same values as DibOverlay and
+        // only change on the first PollCfg (~500ms after start).
+        laneGap = 48;
+        queuePolicy = "queue";
+        appliedAlpha = QuantizedAlpha(opacity);
+
+        try {
+            font = new Font("Microsoft YaHei", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+        } catch (Exception ex) {
+            LogAlways("init", "FAIL font creation: " + ex.GetType().Name + ": " + ex.Message);
+            timeEndPeriod(1);
+            return EXIT_INIT_FAILED;
+        }
+
+        try {
+            CreateWindow();
+        } catch (Exception ex) {
+            LogAlways("init", "FAIL window creation: " + ex.Message);
+            CleanupWindow();
+            try { if (font != null) font.Dispose(); } catch { }
+            timeEndPeriod(1);
+            return EXIT_INIT_FAILED;
+        }
+
+        VLog("cfg", string.Format(CultureInfo.InvariantCulture,
+            "screen={0}x{1} region={2} winH={3} margin={4} fontSize={5} laneH={6} lanes={7} speed={8} opacity={9} alpha={10:0.0000} maxItems={11} demo={12} demoInterval={13} stats={14}",
+            winW, scrH, region, winH, margin, fontSize, laneH, laneCount, speed, opacity, appliedAlpha,
+            maxItems, demo, demoInterval, wantStats));
+        if (verbose) LogWindowChecks();
+
+        SetTimer(hwnd, new IntPtr(2), 2000, IntPtr.Zero);        // re-pin topmost every 2s
+        bool hk = RegisterHotKey(hwnd, 1, 0x0001 | 0x0002, 0x44); // Ctrl+Alt+D; failure is not fatal
+        VLog("input", "RegisterHotKey(Ctrl+Alt+D)=" + hk);
+
+        running = true;
+        renderThread = new Thread(RenderThreadProc);
+        renderThread.IsBackground = true;
+        renderThread.Priority = ThreadPriority.AboveNormal;
+        try {
+            renderThread.Start();
+        } catch (Exception ex) {
+            LogAlways("init", "FAIL render thread start: " + ex.GetType().Name + ": " + ex.Message);
+            CleanupWindow();
+            try { if (font != null) font.Dispose(); } catch { }
+            timeEndPeriod(1);
+            return EXIT_INIT_FAILED;
+        }
+
+        if (wantStats) {
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "win=0,0 {0}x{1}  lanes={2}  renderer=gpu", winW, winH, laneCount));
+        }
+
+        MessageLoop();
+
+        running = false;
+        if (renderThread != null && !renderThread.Join(5000))
+            LogAlways("warn", "render thread did not exit within 5000ms");
+
+        CleanupWindow();
+        try { if (font != null) font.Dispose(); } catch { }
+        timeEndPeriod(1);
+
+        int code = exitCode;
+        VLog("done", string.Format(CultureInfo.InvariantCulture,
+            "exitCode={0} pacedTotal={1}", code, pacedTotal));
+        return code;
+    }
+
+    static void EnableDpiAwareness()
+    {
+        bool ok = false;
+        int err = 0;
+        try {
+            ok = SetProcessDpiAwarenessContext(new IntPtr(-4));   // PER_MONITOR_AWARE_V2
+            if (!ok) err = Marshal.GetLastWin32Error();
+        } catch (Exception ex) {
+            VLog("dpi", "SetProcessDpiAwarenessContext exception: " + ex.Message);
+        }
+        if (ok) {
+            VLog("dpi", "SetProcessDpiAwarenessContext(-4) ok");
+            return;
+        }
+        bool ok2 = false;
+        try { ok2 = SetProcessDPIAware(); } catch { }
+        VLog("dpi", "SetProcessDpiAwarenessContext(-4) failed err=" + err + "; SetProcessDPIAware=" + ok2);
+    }
+
+    // =============== window ===============
+    void CreateWindow()
+    {
+        IntPtr inst = GetModuleHandle(null);
+        string cls = "DanmakuGpuOverlay";
+        keptProc = WndProc;
+        WNDCLASSEX wc = new WNDCLASSEX();
+        wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
+        wc.style = 0;
+        wc.lpfnWndProc = keptProc;
+        wc.hInstance = inst;
+        wc.lpszClassName = cls;
+        ushort atom = RegisterClassEx(ref wc);
+        if (atom == 0) throw new Exception("RegisterClassEx failed err=" + Marshal.GetLastWin32Error());
+
+        uint ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        hwnd = CreateWindowEx(ex, cls, "danmaku-gpu", WS_POPUP | WS_VISIBLE, 0, 0, winW, winH,
+            IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) throw new Exception("CreateWindowEx failed err=" + Marshal.GetLastWin32Error());
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+
+    void LogWindowChecks()
+    {
+        long st = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+        long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        VLog("window", string.Format(CultureInfo.InvariantCulture,
+            "hwnd=0x{0:X} style=0x{1:X8} exstyle=0x{2:X8}", hwnd.ToInt64(), st, ex));
+        VLog("window", string.Format(CultureInfo.InvariantCulture,
+            "style POPUP={0} VISIBLE={1} | ex NOREDIRECTIONBITMAP={2} TOPMOST={3} TOOLWINDOW={4} NOACTIVATE={5} TRANSPARENT={6} LAYERED={7}",
+            (st & 0x80000000L) != 0, (st & 0x10000000L) != 0, (ex & 0x00200000L) != 0, (ex & 0x8L) != 0,
+            (ex & 0x80L) != 0, (ex & 0x08000000L) != 0, (ex & 0x20L) != 0, (ex & 0x00080000L) != 0));
+        IntPtr fg = GetForegroundWindow();
+        VLog("window", string.Format(CultureInfo.InvariantCulture, "IsWindowVisible={0} foregroundIsSelf={1} foregroundHwnd=0x{2:X}",
+            IsWindowVisible(hwnd), fg == hwnd, fg.ToInt64()));
+
+        int cx = winW / 2, cy = winH / 2;
+        IntPtr lparam = (IntPtr)((cy << 16) | (cx & 0xFFFF));
+        IntPtr ht = SendMessage(hwnd, WM_NCHITTEST, IntPtr.Zero, lparam);
+        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "SendMessage(WM_NCHITTEST,{0},{1}) -> {2} (HTTRANSPARENT=-1: {3})",
+            cx, cy, ht.ToInt64(), ht.ToInt64() == -1));
+        POINT pt; pt.X = cx; pt.Y = cy;
+        IntPtr wfp = WindowFromPoint(pt);
+        VLog("hittest", string.Format(CultureInfo.InvariantCulture, "WindowFromPoint({0},{1}) -> hwnd=0x{2:X} isSelf={3}", cx, cy, wfp.ToInt64(), wfp == hwnd));
+    }
+
+    IntPtr WndProc(IntPtr h, uint msg, IntPtr wp, IntPtr lp)
+    {
+        if (msg == WM_NCHITTEST) return new IntPtr(-1);   // HTTRANSPARENT: click-through
+        if (msg == WM_ERASEBKGND) return new IntPtr(1);
+        if (msg == WM_HOTKEY) { PostQuitMessage(0); return IntPtr.Zero; }
+        if (msg == WM_TIMER) {
+            if (wp.ToInt64() == 2) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+            return IntPtr.Zero;
+        }
+        if (msg == WM_CLOSE) { DestroyWindow(h); return IntPtr.Zero; }
+        if (msg == WM_DESTROY) { PostQuitMessage(0); return IntPtr.Zero; }
+        return DefWindowProc(h, msg, wp, lp);
+    }
+
+    void MessageLoop()
+    {
+        MSG m;
+        int r;
+        while ((r = GetMessage(out m, IntPtr.Zero, 0, 0)) > 0) {
+            TranslateMessage(ref m);
+            DispatchMessage(ref m);
+        }
+        if (r < 0) LogAlways("warn", "GetMessage returned " + r);
+    }
+
+    void CleanupWindow()
+    {
+        try { if (hwnd != IntPtr.Zero) UnregisterHotKey(hwnd, 1); } catch { }
+        try { if (hwnd != IntPtr.Zero) KillTimer(hwnd, new IntPtr(2)); } catch { }
+        try { if (hwnd != IntPtr.Zero) DestroyWindow(hwnd); } catch { }
+        hwnd = IntPtr.Zero;
+    }
+
+    // =============== render thread ===============
+    void RenderThreadProc()
+    {
+        int coHr = CoInitializeEx(IntPtr.Zero, 0);   // MTA
+        bool gpuOk = false;
+        try {
+            if (!InitGpu()) {
+                // 10 is reserved for GPU initialization failure: the launcher
+                // (danmaku-dib.ps1 / overlay.js) uses it to fall back to DIB.
+                exitCode = EXIT_INIT_FAILED;
+                LogAlways("init", "GPU initialization failed; exiting with code " + EXIT_INIT_FAILED + " (launcher may fall back to DIB)");
+                PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+            gpuOk = true;
+            RenderLoop();
+        } catch (Exception ex) {
+            LogAlways("fatal", "render thread exception: " + ex.GetType().Name + ": " + ex.Message);
+            if (exitCode == 0) exitCode = gpuOk ? EXIT_PRESENT : EXIT_INIT_FAILED;
+            try { PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+        } finally {
+            try { CleanupGpu(); } catch (Exception ex) { VLog("cleanup", "error: " + ex.Message); }
+            if (coHr >= 0) CoUninitialize();
+        }
+    }
+
+    // Returns false on any initialization failure; never throws.
+    bool InitGpu()
+    {
+        // Self-test hook (probe only): force the initialization-failure path
+        // (exit code 10, launcher falls back to DIB) without real GPU trouble.
+        if (Environment.GetEnvironmentVariable("DANMAKU_GPU_SELFTEST_INITFAIL") == "1") {
+            LogAlways("init", "FAIL self-test hook DANMAKU_GPU_SELFTEST_INITFAIL=1");
+            return false;
+        }
+        try {
+            return InitGpuCore();
+        } catch (Exception ex) {
+            LogAlways("init", "FAIL exception during GPU init: " + ex.GetType().Name + ": " + ex.Message);
+            return false;
+        }
+    }
+
+    bool InitGpuCore()
+    {
+        int hr;
+        VLog("init", "D3D11CreateDevice (HARDWARE, BGRA_SUPPORT, FL 11.0/10.1/10.0) ...");
+        int[] levels = new int[] { 0xb000, 0xa100, 0xa000 };
+        int fl = 0;
+        hr = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
+            out d3dDevice, out fl, out d3dContext);
+        string driver = "HARDWARE";
+        if (hr < 0) {
+            LogAlways("init", "D3D11 HARDWARE failed hr=" + Hex(hr) + ", trying WARP");
+            hr = D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
+                out d3dDevice, out fl, out d3dContext);
+            driver = "WARP";
+        }
+        if (hr < 0 || d3dDevice == null) { LogAlways("init", "FAIL D3D11CreateDevice hr=" + Hex(hr)); return false; }
+        VLog("init", "D3D11CreateDevice OK driver=" + driver + " featureLevel=0x" + fl.ToString("X4"));
+
+        dxgiDevice = (IDXGIDevice)d3dDevice;
+        hr = dxgiDevice.M07_GetAdapter(out adapter);
+        if (hr < 0 || adapter == null) { LogAlways("init", "FAIL IDXGIDevice.GetAdapter hr=" + Hex(hr)); return false; }
+        try {
+            DXGI_ADAPTER_DESC desc;
+            if (adapter.M08_GetDesc(out desc) >= 0 && desc.Description != null)
+                VLog("init", "adapter=" + desc.Description.Trim('\0') + " vendor=0x" + desc.VendorId.ToString("X4") + " device=0x" + desc.DeviceId.ToString("X4"));
+        } catch (Exception ex) { VLog("init", "adapter desc skipped: " + ex.Message); }
+
+        Guid iidFactory2 = IID_IDXGIFactory2;
+        hr = adapter.M06_GetParent(ref iidFactory2, out factory2);
+        if (hr < 0 || factory2 == null) { LogAlways("init", "FAIL IDXGIAdapter.GetParent(Factory2) hr=" + Hex(hr)); return false; }
+
+        DXGI_SWAP_CHAIN_DESC1 sd = new DXGI_SWAP_CHAIN_DESC1();
+        sd.Width = (uint)winW; sd.Height = (uint)winH;
+        sd.Format = 87;            // DXGI_FORMAT_B8G8R8A8_UNORM
+        sd.Stereo = 0;
+        sd.SampleDescCount = 1; sd.SampleDescQuality = 0;
+        sd.BufferUsage = 0x20;     // DXGI_USAGE_RENDER_TARGET_OUTPUT
+        sd.BufferCount = 2;
+        sd.Scaling = 0;            // DXGI_SCALING_STRETCH
+        sd.SwapEffect = 3;         // DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+        sd.AlphaMode = 1;          // DXGI_ALPHA_MODE_PREMULTIPLIED
+        sd.Flags = 0;
+        hr = factory2.M24_CreateSwapChainForComposition(d3dDevice, ref sd, IntPtr.Zero, out swapChain);
+        if (hr < 0 || swapChain == null) { LogAlways("init", "FAIL CreateSwapChainForComposition hr=" + Hex(hr)); return false; }
+        VLog("init", "swapchain OK (B8G8R8A8_UNORM, PREMULTIPLIED, FLIP_SEQUENTIAL, buffers=2) " + winW + "x" + winH);
+
+        Guid iidSurface = IID_IDXGISurface;
+        hr = swapChain.M09_GetBuffer(0, ref iidSurface, out backbufferSurface);
+        if (hr < 0 || backbufferSurface == IntPtr.Zero) { LogAlways("init", "FAIL IDXGISwapChain.GetBuffer hr=" + Hex(hr)); return false; }
+
+        int opt = 0;
+        Guid iidFactory1 = IID_ID2D1Factory1;
+        hr = D2D1CreateFactory(0, ref iidFactory1, ref opt, out d2dFactory);
+        if (hr < 0 || d2dFactory == null) { LogAlways("init", "FAIL D2D1CreateFactory(Factory1) hr=" + Hex(hr)); return false; }
+        hr = d2dFactory.M17_CreateDevice(dxgiDevice, out d2dDevice);
+        if (hr < 0 || d2dDevice == null) { LogAlways("init", "FAIL ID2D1Factory1.CreateDevice hr=" + Hex(hr)); return false; }
+        hr = d2dDevice.M04_CreateDeviceContext(0, out d2dCtx);
+        if (hr < 0 || d2dCtx == null) { LogAlways("init", "FAIL ID2D1Device.CreateDeviceContext hr=" + Hex(hr)); return false; }
+        VLog("init", "D2D factory/device/context OK");
+
+        D2D1_BITMAP_PROPERTIES1 bp = new D2D1_BITMAP_PROPERTIES1();
+        bp.pixelFormat.format = 87;     // B8G8R8A8_UNORM
+        bp.pixelFormat.alphaMode = 1;   // PREMULTIPLIED
+        bp.dpiX = 96f; bp.dpiY = 96f;
+        bp.bitmapOptions = 3;           // TARGET | CANNOT_DRAW: composition backbuffer has no SRV bind flag
+        bp.colorContext = IntPtr.Zero;
+        hr = d2dCtx.M62_CreateBitmapFromDxgiSurface(backbufferSurface, ref bp, out d2dTarget);
+        if (hr < 0 || d2dTarget == null) { LogAlways("init", "FAIL CreateBitmapFromDxgiSurface hr=" + Hex(hr)); return false; }
+        d2dCtx.M74_SetTarget(d2dTarget);
+        d2dCtx.M51_SetDpi(96f, 96f);
+        VLog("init", "D2D bitmap target OK (from swapchain backbuffer)");
+
+        Guid iidDComp = IID_IDCompositionDevice;
+        hr = DCompositionCreateDevice(dxgiDevice, ref iidDComp, out dcomp);
+        if (hr < 0 || dcomp == null) { LogAlways("init", "FAIL DCompositionCreateDevice hr=" + Hex(hr)); return false; }
+        hr = dcomp.M06_CreateTargetForHwnd(hwnd, 1, out dcompTarget);
+        if (hr < 0 || dcompTarget == null) { LogAlways("init", "FAIL IDCompositionDevice.CreateTargetForHwnd hr=" + Hex(hr)); return false; }
+        hr = dcomp.M07_CreateVisual(out dcompVisual);
+        if (hr < 0 || dcompVisual == null) { LogAlways("init", "FAIL IDCompositionDevice.CreateVisual hr=" + Hex(hr)); return false; }
+        hr = dcompVisual.M15_SetContent(swapChain);
+        if (hr < 0) { LogAlways("init", "FAIL IDCompositionVisual.SetContent hr=" + Hex(hr)); return false; }
+
+        // Whole-layer opacity via an effect group on the root visual. Optional:
+        // if anything here fails we degrade to DrawBitmap(opacity = alpha) per tile.
+        effectOpacityOk = false;
+        try {
+            IDCompositionEffectGroup eg = null;
+            int ehr = dcomp.M23_CreateEffectGroup(out eg);
+            if (ehr >= 0 && eg != null) {
+                int ohr = eg.M04_SetOpacity(appliedAlpha);
+                int shr = (ohr >= 0) ? dcompVisual.M10_SetEffect(eg) : ohr;
+                if (shr >= 0) {
+                    dcompEffect = eg;
+                    effectOpacityOk = true;
+                    VLog("init", "layer opacity via effect group SetOpacity(" + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture) + ")");
+                } else {
+                    VLog("init", "effect group unavailable (hr=" + Hex(shr) + "); using per-tile DrawBitmap opacity " + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture));
+                    Rel(eg);
+                }
+            } else {
+                VLog("init", "CreateEffectGroup failed hr=" + Hex(ehr) + "; using per-tile DrawBitmap opacity " + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture));
+            }
+        } catch (Exception ex) {
+            VLog("init", "effect group threw " + ex.GetType().Name + ": " + ex.Message + "; using per-tile DrawBitmap opacity");
+        }
+        if (!effectOpacityOk) {
+            LogAlways("init", "layer effect-group opacity unavailable; applying quantized opacity per tile instead (alpha=" +
+                appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture) + ")");
+        }
+
+        hr = dcompTarget.M03_SetRoot(dcompVisual);
+        if (hr < 0) { LogAlways("init", "FAIL IDCompositionTarget.SetRoot hr=" + Hex(hr)); return false; }
+        hr = dcomp.M03_Commit();
+        if (hr < 0) { LogAlways("init", "FAIL IDCompositionDevice.Commit hr=" + Hex(hr)); return false; }
+        VLog("init", "DirectComposition OK (device/target/visual(root, content=swapchain), committed)");
+
+        ResolveClockWait();
+        LogAlways("init", "GPU init complete (driver=" + driver + " pacing=" + PacingMode() +
+            " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
+        return true;
+    }
+
+    string PacingMode()
+    {
+        return (clockModeOk && clockWait != null) ? "compositor-clock" : "timer-90fps";
+    }
+
+    // Resolve DCompositionWaitForCompositorClock (dcomp.dll, Windows 11 22000+).
+    // Missing export -> stay in 90fps timer fallback mode.
+    void ResolveClockWait()
+    {
+        clockModeOk = false;
+        clockWait = null;
+        clockFailStreak = 0;
+        clockFailTotal = 0;
+        // Self-test hook (probe only): exercise the 90fps timer fallback path.
+        if (Environment.GetEnvironmentVariable("DANMAKU_GPU_SELFTEST_PACE") == "timer") {
+            VLog("pace", "self-test hook DANMAKU_GPU_SELFTEST_PACE=timer: using 90fps timer pacing");
+            return;
+        }
+        try {
+            IntPtr mod = GetModuleHandle("dcomp.dll");
+            if (mod == IntPtr.Zero) mod = LoadLibrary("dcomp.dll");
+            if (mod == IntPtr.Zero) {
+                VLog("pace", "dcomp.dll module handle unavailable; falling back to 90fps timer pacing");
+                return;
+            }
+            IntPtr p = GetProcAddress(mod, "DCompositionWaitForCompositorClock");
+            if (p == IntPtr.Zero) {
+                VLog("pace", "DCompositionWaitForCompositorClock not exported; falling back to 90fps timer pacing");
+                return;
+            }
+            clockWait = (WaitForCompositorClockProc)Marshal.GetDelegateForFunctionPointer(p, typeof(WaitForCompositorClockProc));
+            clockModeOk = true;
+            VLog("pace", "compositor clock wait resolved; frame pacing follows the compositor clock");
+        } catch (Exception ex) {
+            clockWait = null;
+            clockModeOk = false;
+            VLog("pace", "compositor clock wait unavailable (" + ex.GetType().Name + ": " + ex.Message + "); falling back to 90fps timer pacing");
+        }
+    }
+
+    // =============== render loop (render thread) ===============
+    void RenderLoop()
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        lastTickMs = 0; lastPollMs = 0; lastAdmitMs = 0; lastStatsMs = 0; lastDemoMs = 0; lastCfgMs = 0;
+        statsWindowStartMs = 0; logWindowStartMs = 0; lastFramePeriodMs = 0;
+        pacedFrames = 0; pacedTotal = 0;
+        long lastLogPaced = 0;
+        long framesPresented = 0;
+        bool needClear = true;      // first frame (or after the last bubble left) clears and presents once
+        long slowFrames = 0;
+        double drawAccum = 0; long drawCount = 0;
+        lock (queueLock) queue.Clear();
+        items.Clear();
+
+        while (running) {
+            double frameStart = sw.Elapsed.TotalMilliseconds;
+            double now = frameStart;
+            double dt = now - lastTickMs;
+            if (dt >= 0.5) {
+                lastTickMs = now;
+                try {
+                    Tick(now, dt);
+                } catch (Exception ex) {
+                    LogAlways("fatal", "tick exception: " + ex.GetType().Name + ": " + ex.Message);
+                    if (exitCode == 0) exitCode = EXIT_PRESENT;
+                    try { PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+                    break;
+                }
+
+                bool hasItems = items.Count > 0;
+                if (hasItems) {
+                    double t0 = sw.Elapsed.TotalMilliseconds;
+                    int res = DrawFrame(false);
+                    drawAccum += sw.Elapsed.TotalMilliseconds - t0; drawCount++;
+                    if (res != 0) { FailRender(res); break; }
+                    framesPresented++;
+                    needClear = true;
+                } else if (needClear) {
+                    // Transition non-empty -> empty (or first frame): clear + present once.
+                    int res = DrawFrame(true);
+                    if (res != 0) { FailRender(res); break; }
+                    framesPresented++;
+                    needClear = false;
+                }
+                // else: idle with nothing to show -> no redraw, no Present, no Commit.
+
+                if (dt > 34.0) slowFrames++;
+            }
+
+            Pace(sw, frameStart);
+
+            if (verbose && now - logWindowStartMs >= 2000.0) {
+                double span = Math.Max(1.0, now - logWindowStartMs);
+                double vfps = (pacedTotal - lastLogPaced) * 1000.0 / span;
+                VLog("tick", string.Format(CultureInfo.InvariantCulture,
+                    "t={0:0.0}s pacedFps={1:0.0} pacedTotal={2} presentedTotal={3} onscreen={4} queued={5} drawMsAvg={6:0.00} slowFrames={7} mode={8} frameMs={9:0.0} opacity={10:0.0000} policy={11} laneGap={12} needClear={13} clockFail={14}",
+                    now / 1000.0, vfps, pacedTotal, framesPresented, items.Count, QueueCount(),
+                    drawCount > 0 ? drawAccum / drawCount : 0.0, slowFrames, PacingMode(), lastFramePeriodMs,
+                    appliedAlpha, queuePolicy, laneGap, needClear, clockFailTotal));
+                logWindowStartMs = now;
+                lastLogPaced = pacedTotal;
+                drawAccum = 0; drawCount = 0;
+            }
+        }
+
+        double elapsedMs = Math.Max(1.0, sw.Elapsed.TotalMilliseconds);
+        VLog("stats", string.Format(CultureInfo.InvariantCulture,
+            "render loop end: pacedTotal={0} presentedTotal={1} elapsed={2:0.00}s avgPacedFps={3:0.0} slowFrames={4} remainingItems={5} exitCode={6} clockFailTotal={7}",
+            pacedTotal, framesPresented, elapsedMs / 1000.0, pacedTotal * 1000.0 / elapsedMs, slowFrames, items.Count, exitCode, clockFailTotal));
+    }
+
+    // Pacing: wait for the next compositor clock tick; any persistent failure
+    // (or a missing export) falls back to a 90fps timer wait like DibOverlay.
+    void Pace(Stopwatch sw, double frameStartMs)
+    {
+        if (clockModeOk && clockWait != null) {
+            uint ret = 0;
+            bool threw = false;
+            try {
+                ret = clockWait(0, IntPtr.Zero, 100);   // count=0, handles=NULL, timeout 100ms
+            } catch (Exception ex) {
+                threw = true;
+                clockModeOk = false;
+                LogAlways("pace", "compositor clock wait threw " + ex.GetType().Name + ": " + ex.Message +
+                    "; falling back to 90fps timer wait");
+            }
+            if (!threw) {
+                if (ret == 0) {
+                    clockFailStreak = 0;
+                    pacedFrames++; pacedTotal++;
+                    lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStartMs;
+                    return;
+                }
+                clockFailStreak++;
+                clockFailTotal++;
+                if (clockFailStreak < 8) {
+                    // brief compositor hiccup (e.g. occluded): pause a little and retry next loop
+                    Thread.Sleep(8);
+                    pacedFrames++; pacedTotal++;
+                    lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStartMs;
+                    return;
+                }
+                clockModeOk = false;
+                LogAlways("pace", "compositor clock wait failed 8 times in a row (last status=0x" + ret.ToString("X8") +
+                    "); falling back to 90fps timer wait");
+            }
+        }
+        double used = sw.Elapsed.TotalMilliseconds - frameStartMs;
+        int wait = (int)Math.Round(1000.0 / 90.0 - used);
+        if (wait > 0) Thread.Sleep(wait);
+        pacedFrames++; pacedTotal++;
+        lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStartMs;
+    }
+
+    int QueueCount()
+    {
+        lock (queueLock) return queue.Count;
+    }
+
+    // =============== tick (same order and periods as DibOverlay.Tick) ===============
+    void Tick(double nowMs, double dt)
+    {
+        if (nowMs - lastPollMs >= 120) {
+            lastPollMs = nowMs;
+            if (demo) MakeDemo(nowMs); else PollFeed();
+        }
+        if (nowMs - lastAdmitMs >= 70) { lastAdmitMs = nowMs; AdmitAll(); }
+        if (nowMs - lastCfgMs >= 500) { lastCfgMs = nowMs; PollCfg(); }
+        if (nowMs - lastStatsMs >= 3000) { lastStatsMs = nowMs; WriteStats(nowMs); }
+        Move(dt);
+    }
+
+    void Move(double dt)
+    {
+        double shift = speed * dt / 1000.0;
+        for (int i = items.Count - 1; i >= 0; i--) {
+            Item it = items[i];
+            it.X -= shift;
+            if (it.X + it.W < 0) {
+                if (laneLast[it.Lane] == it) laneLast[it.Lane] = null;
+                items.RemoveAt(i);
+                ReleaseTile(it);
+            }
+        }
+    }
+
+    // At most 6 admitted per call, at most 120 attempts. Same policy semantics as DibOverlay.
+    void AdmitAll()
+    {
+        int n = 0, tries = 0;
+        while (n < 6 && tries < 120) {
+            tries++;
+            FeedMsg msg = null;
+            lock (queueLock) {
+                if (queue.Count > 0) { msg = queue[0]; queue.RemoveAt(0); }
+            }
+            if (msg == null) break;
+            if (!AddBubble(msg.T)) {
+                if (queuePolicy == "drop") {
+                    dropFull++;
+                    continue;
+                }
+                lock (queueLock) queue.Insert(0, msg);   // queue mode: strict head-of-line blocking
+                break;
+            }
+            n++;
+        }
+    }
+
+    int FreeLane()
+    {
+        var empty = new List<int>();
+        var ready = new List<int>();
+        for (int i = 0; i < laneCount; i++) {
+            Item last = laneLast[i];
+            if (last == null) empty.Add(i);
+            else if (last.X + last.W + laneGap <= winW) ready.Add(i);   // tile width includes Pad; laneGap measured at tile edge
+        }
+        if (empty.Count > 0) return empty[rand.Next(empty.Count)];
+        if (ready.Count > 0) return ready[rand.Next(ready.Count)];
+        return -1;
+    }
+
+    bool AddBubble(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return true;
+
+        // Ask for a lane before rasterizing: no tile work when every lane is busy.
+        int lane = FreeLane();
+        if (lane < 0) return false;
+
+        byte[] pix; int w, h, st;
+        MakeTile(text, out pix, out w, out h, out st);
+        ID2D1Bitmap1 bmp = CreateTileBitmap(pix, w, h);
+        if (bmp == null) {
+            if (tileFailLogs < 5) {
+                tileFailLogs++;
+                LogAlways("tile", "CreateBitmap failed (" + w + "x" + h + "); bubble skipped");
+            }
+            return true;
+        }
+
+        Item it = new Item();
+        it.Bmp = bmp; it.W = w; it.H = h;
+        it.X = winW;
+        it.Y = margin + lane * laneH;
+        it.Lane = lane;
+        items.Add(it);
+        laneLast[lane] = it;
+
+        if (maxItems > 0) {
+            while (items.Count > maxItems) {
+                Item old = items[0];
+                if (laneLast[old.Lane] == old) laneLast[old.Lane] = null;
+                items.RemoveAt(0);
+                ReleaseTile(old);
+                dropOld++;
+            }
+        }
+        return true;
+    }
+
+    void ReleaseTile(Item it)
+    {
+        if (it == null) return;
+        if (it.Bmp != null) { Rel(it.Bmp); it.Bmp = null; }
+    }
+
+    // Uploads the premultiplied BGRA tile (compact w*4 pitch) as a D2D bitmap.
+    ID2D1Bitmap1 CreateTileBitmap(byte[] pix, int w, int h)
+    {
+        if (d2dCtx == null || pix == null || w <= 0 || h <= 0) return null;
+        D2D1_SIZE_U sz = new D2D1_SIZE_U();
+        sz.width = (uint)w; sz.height = (uint)h;
+        D2D1_BITMAP_PROPERTIES1 bp = new D2D1_BITMAP_PROPERTIES1();
+        bp.pixelFormat.format = 87;     // B8G8R8A8_UNORM
+        bp.pixelFormat.alphaMode = 1;   // PREMULTIPLIED
+        bp.dpiX = 96f; bp.dpiY = 96f;
+        bp.bitmapOptions = 0;           // D2D1_BITMAP_OPTIONS_NONE
+        bp.colorContext = IntPtr.Zero;
+        GCHandle pin = GCHandle.Alloc(pix, GCHandleType.Pinned);
+        try {
+            ID2D1Bitmap1 bmp = null;
+            int hr = d2dCtx.M57_CreateBitmap(sz, pin.AddrOfPinnedObject(), (uint)(w * 4), ref bp, out bmp);
+            if (hr < 0 || bmp == null) {
+                VLog("tile", "CreateBitmap(" + w + "x" + h + ") failed hr=" + Hex(hr));
+                return null;
+            }
+            return bmp;
+        } finally {
+            pin.Free();
+        }
+    }
+
+    // =============== frame draw / present / commit (render thread) ===============
+    void FailRender(int res)
+    {
+        if (exitCode == 0) exitCode = res;
+        LogAlways("fatal", "frame failed code=" + res + " " + lastBad + "; closing overlay");
+        try { PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+    }
+
+    // clearOnly=true: transparent clear + present + commit (idle transition / first frame).
+    // Returns 0 on success, otherwise EXIT_ENDDRAW / EXIT_PRESENT / EXIT_COMMIT.
+    int DrawFrame(bool clearOnly)
+    {
+        D2D1_COLOR_F clear = new D2D1_COLOR_F();   // premultiplied transparent black
+        d2dCtx.M48_BeginDraw();
+        d2dCtx.M47_Clear(ref clear);
+        if (!clearOnly) {
+            float tileOpacity = effectOpacityOk ? 1.0f : appliedAlpha;
+            for (int i = 0; i < items.Count; i++) {
+                Item it = items[i];
+                if (it.Bmp == null) continue;
+                int x0 = (int)Math.Round(it.X);          // same banker's rounding as DibOverlay.Compose
+                if (x0 >= winW || x0 + it.W <= 0) continue;
+                D2D1_RECT_F r = new D2D1_RECT_F();
+                r.left = (float)x0; r.top = (float)it.Y;
+                r.right = (float)(x0 + it.W); r.bottom = (float)(it.Y + it.H);
+                // interpolation 0 = nearest neighbor: tiles are placed 1:1 on integer pixels
+                d2dCtx.M26_DrawBitmap(it.Bmp, ref r, tileOpacity, 0, IntPtr.Zero);
+            }
+        }
+        long tag1, tag2;
+        int hr = d2dCtx.M49_EndDraw(out tag1, out tag2);
+        if (hr < 0) {
+            lastBad = "EndDraw hr=" + Hex(hr) + " tag1=" + tag1 + " tag2=" + tag2 +
+                (hr == D2DERR_RECREATE_TARGET ? " (D2DERR_RECREATE_TARGET)" : "");
+            return EXIT_ENDDRAW;
+        }
+        // Sync interval 0: pacing is already owned by the compositor clock wait
+        // (or the 90fps timer fallback); DXGI itself does not wait for vblank,
+        // so Present never double-synchronizes against the compositor clock.
+        int phr = swapChain.M08_Present(0, 0);
+        if (phr < 0) {
+            lastBad = "Present hr=" + Hex(phr) +
+                ((phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) ? " (DXGI_ERROR_DEVICE_REMOVED/RESET)" : "");
+            return EXIT_PRESENT;
+        }
+        int chr = dcomp.M03_Commit();
+        if (chr < 0) { lastBad = "DComp Commit hr=" + Hex(chr); return EXIT_COMMIT; }
+        return 0;
+    }
+
+    // =============== text tile (verbatim port of DibOverlay.MakeTile/Blur) ===============
+    // One tile per bubble: black text -> r=3 two-pass box blur -> white text -> premultiplied BGRA.
+    void MakeTile(string text, out byte[] pix, out int w, out int h, out int st)
+    {
+        string shown = text;
+        SizeF sz;
+        using (var probe = new Bitmap(1, 1))
+        using (var pg = Graphics.FromImage(probe))
+        using (var sf = StringFormat.GenericTypographic) {
+            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            sz = pg.MeasureString(text, font, new PointF(0, 0), sf);
+
+            // GDI+ has no automatic ellipsis: drop characters until it fits.
+            double maxW = Math.Min(winW - 2 * margin, winW * 0.62) - Pad * 2;
+            if (sz.Width > maxW) {
+                for (int n = text.Length - 1; n > 0; n--) {
+                    string cut = text.Substring(0, n) + "\u2026";
+                    SizeF s2 = pg.MeasureString(cut, font, new PointF(0, 0), sf);
+                    if (s2.Width <= maxW) { shown = cut; sz = s2; break; }
+                    if (n == 1) { shown = "\u2026"; sz = pg.MeasureString(shown, font, new PointF(0, 0), sf); break; }
+                }
+            }
+        }
+
+        w = (int)Math.Ceiling(sz.Width) + Pad * 2;
+        h = Math.Max((int)Math.Ceiling(sz.Height), (int)Math.Ceiling(font.GetHeight())) + Pad * 2;
+        st = w * 4;
+
+        using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(bmp)) {
+            g.TextRenderingHint = TextRenderingHint.AntiAlias;   // grayscale AA (no ClearType fringes on transparent background)
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+
+            using (var sf = StringFormat.GenericTypographic)
+            using (var black = new SolidBrush(Color.Black))
+            using (var white = new SolidBrush(Color.White)) {
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+
+                // shadow first, blur it, white text last (reverse order would blur the white text too)
+                g.DrawString(shown, font, black, new PointF(Pad, Pad), sf);
+
+                var rect = new Rectangle(0, 0, w, h);
+                BitmapData bd = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                try {
+                    int n = bd.Stride * h;
+                    byte[] buf = new byte[n];
+                    Marshal.Copy(bd.Scan0, buf, 0, n);
+                    Blur(buf, bd.Stride, w, h, 3, 2);
+                    Marshal.Copy(buf, 0, bd.Scan0, n);
+                } finally { bmp.UnlockBits(bd); }
+
+                g.DrawString(shown, font, white, new PointF(Pad, Pad), sf);
+            }
+
+            // straight alpha -> premultiplied
+            var rect2 = new Rectangle(0, 0, w, h);
+            BitmapData bd2 = bmp.LockBits(rect2, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try {
+                pix = new byte[bd2.Stride * h];
+                Marshal.Copy(bd2.Scan0, pix, 0, pix.Length);
+                for (int i = 0; i < pix.Length; i += 4) {
+                    int a = pix[i + 3];
+                    if (a == 0) { pix[i] = pix[i + 1] = pix[i + 2] = 0; continue; }
+                    if (a == 255) continue;
+                    pix[i]     = (byte)(pix[i]     * a / 255);
+                    pix[i + 1] = (byte)(pix[i + 1] * a / 255);
+                    pix[i + 2] = (byte)(pix[i + 2] * a / 255);
+                }
+                if (bd2.Stride != w * 4) {
+                    // LockBits stride may carry row padding: repack to compact w*4
+                    byte[] packed = new byte[w * 4 * h];
+                    for (int y = 0; y < h; y++)
+                        Buffer.BlockCopy(pix, y * bd2.Stride, packed, y * w * 4, w * 4);
+                    pix = packed; st = w * 4;
+                }
+            } finally { bmp.UnlockBits(bd2); }
+        }
+    }
+
+    // Separable box blur, two passes ~ gaussian. Only used on the pure black shadow layer.
+    static void Blur(byte[] buf, int stride, int w, int h, int r, int passes)
+    {
+        byte[] tmp = new byte[buf.Length];
+        for (int p = 0; p < passes; p++) {
+            // horizontal
+            for (int y = 0; y < h; y++) {
+                int row = y * stride;
+                for (int x = 0; x < w; x++) {
+                    int sb = 0, sg = 0, sr2 = 0, sa = 0, cnt = 0;
+                    for (int k = -r; k <= r; k++) {
+                        int xx = x + k;
+                        if (xx < 0 || xx >= w) continue;
+                        int o = row + xx * 4;
+                        sb += buf[o]; sg += buf[o + 1]; sr2 += buf[o + 2]; sa += buf[o + 3];
+                        cnt++;
+                    }
+                    int d = row + x * 4;
+                    tmp[d] = (byte)(sb / cnt); tmp[d + 1] = (byte)(sg / cnt);
+                    tmp[d + 2] = (byte)(sr2 / cnt); tmp[d + 3] = (byte)(sa / cnt);
+                }
+            }
+            // vertical
+            for (int x = 0; x < w; x++) {
+                for (int y = 0; y < h; y++) {
+                    int sb = 0, sg = 0, sr2 = 0, sa = 0, cnt = 0;
+                    for (int k = -r; k <= r; k++) {
+                        int yy = y + k;
+                        if (yy < 0 || yy >= h) continue;
+                        int o = yy * stride + x * 4;
+                        sb += tmp[o]; sg += tmp[o + 1]; sr2 += tmp[o + 2]; sa += tmp[o + 3];
+                        cnt++;
+                    }
+                    int d = y * stride + x * 4;
+                    buf[d] = (byte)(sb / cnt); buf[d + 1] = (byte)(sg / cnt);
+                    buf[d + 2] = (byte)(sr2 / cnt); buf[d + 3] = (byte)(sa / cnt);
+                }
+            }
+        }
+    }
+
+    // =============== feed (verbatim port of DibOverlay.PollFeed) ===============
+    void PollFeed()
+    {
+        try {
+            if (!File.Exists(feedPath)) return;
+            long len = new FileInfo(feedPath).Length;
+
+            // First poll jumps to the current end of the file: history is never replayed.
+            if (!feedPrimed) { feedPrimed = true; feedPos = len; return; }
+
+            // Truncated / replaced file: continue from the new end, no replay.
+            if (len < feedPos) { feedPos = len; return; }
+            if (len == feedPos) return;
+
+            string txt;
+            using (var fs = new FileStream(feedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+                fs.Seek(feedPos, SeekOrigin.Begin);
+                int n = (int)(len - feedPos);
+                byte[] buf = new byte[n];
+                int read = fs.Read(buf, 0, n);
+                txt = Encoding.UTF8.GetString(buf, 0, read);
+            }
+
+            // Only complete \n-terminated lines; a partial line stays for the next poll.
+            int lastNl = txt.LastIndexOf('\n');
+            if (lastNl < 0) return;
+            string ok = txt.Substring(0, lastNl);
+            feedPos += Encoding.UTF8.GetByteCount(ok) + 1;
+
+            foreach (string line in ok.Split('\n')) {
+                string s = line.Trim();
+                if (s.Length == 0) continue;
+                string t = JsonField(s, "t");
+                if (!string.IsNullOrEmpty(t)) {
+                    lock (queueLock) {
+                        queue.Add(new FeedMsg { T = t });
+                        while (queue.Count > 60) { queue.RemoveAt(0); dropQueue++; }
+                    }
+                }
+            }
+        } catch {
+            // Keep the cursor where it is and retry next poll.
+        }
+    }
+
+    static string JsonField(string json, string key)
+    {
+        string pat = "\"" + key + "\"";
+        int i = json.IndexOf(pat, StringComparison.Ordinal);
+        if (i < 0) return null;
+        i += pat.Length;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        if (i >= json.Length || json[i] != ':') return null;
+        i++;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        if (i >= json.Length || json[i] != '"') return null;
+        i++;
+        var sb = new StringBuilder();
+        while (i < json.Length) {
+            char c = json[i];
+            if (c == '"') return sb.ToString();
+            if (c == '\\' && i + 1 < json.Length) {
+                i++;
+                char e = json[i];
+                if (e == 'n') sb.Append('\n');
+                else if (e == 'r') sb.Append('\r');
+                else if (e == 't') sb.Append('\t');
+                else if (e == 'u' && i + 4 < json.Length) {
+                    string hex = json.Substring(i + 1, 4);
+                    int code;
+                    if (int.TryParse(hex, NumberStyles.HexNumber, null, out code)) sb.Append((char)code);
+                    i += 4;
+                } else sb.Append(e);
+                i++;
+                continue;
+            }
+            sb.Append(c);
+            i++;
+        }
+        return null;
+    }
+
+    // Hot-reloaded display config (every 500ms): opacity, laneGap, queuePolicy.
+    // Same loose parsing and clamps as DibOverlay.PollCfg.
+    void PollCfg()
+    {
+        if (string.IsNullOrEmpty(cfgPath)) return;
+        try {
+            if (!File.Exists(cfgPath)) return;
+            string txt = File.ReadAllText(cfgPath, Encoding.UTF8);
+            double? v = JsonNumber(txt, "opacity");
+            if (v != null) opacity = Math.Max(0.2, Math.Min(1.0, v.Value));
+            double? g = JsonNumber(txt, "laneGap");
+            if (g != null) laneGap = (int)Math.Max(0, Math.Min(800, Math.Round(g.Value)));
+            string qp = JsonField(txt, "queuePolicy");
+            if (qp == "queue" || qp == "drop") queuePolicy = qp;
+            RefreshAppliedAlpha();
+        } catch {
+            // Half-written file: keep current values, retry next poll.
+        }
+    }
+
+    // Recompute QuantizedAlpha(opacity); if the byte changed, push it to the
+    // root visual's effect group (or just keep it for per-tile DrawBitmap if the
+    // effect group is not in use).
+    void RefreshAppliedAlpha()
+    {
+        float na = QuantizedAlpha(opacity);
+        if (Math.Abs(na - appliedAlpha) < 1e-7f) return;
+        appliedAlpha = na;
+        if (!effectOpacityOk || dcompEffect == null || dcomp == null) {
+            VLog("cfg", "opacity alpha -> " + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture) + " (per-tile path)");
+            return;
+        }
+        try {
+            int hr = dcompEffect.M04_SetOpacity(appliedAlpha);
+            if (hr >= 0) hr = dcomp.M03_Commit();
+            if (hr < 0) {
+                effectOpacityOk = false;
+                LogAlways("cfg", "effect group SetOpacity/Commit failed hr=" + Hex(hr) +
+                    "; falling back to per-tile DrawBitmap opacity " + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture));
+            } else {
+                VLog("cfg", "layer opacity updated via effect group: " + appliedAlpha.ToString("0.0000", CultureInfo.InvariantCulture));
+            }
+        } catch (Exception ex) {
+            effectOpacityOk = false;
+            LogAlways("cfg", "effect group SetOpacity threw " + ex.GetType().Name + "; falling back to per-tile DrawBitmap opacity");
+        }
+    }
+
+    static double? JsonNumber(string json, string key)
+    {
+        string pat = "\"" + key + "\"";
+        int i = json.IndexOf(pat, StringComparison.Ordinal);
+        if (i < 0) return null;
+        i += pat.Length;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        if (i >= json.Length || json[i] != ':') return null;
+        i++;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        int start = i;
+        while (i < json.Length) {
+            char c = json[i];
+            if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { i++; continue; }
+            break;
+        }
+        if (i == start) return null;
+        double d;
+        if (!double.TryParse(json.Substring(start, i - start), NumberStyles.Float, CultureInfo.InvariantCulture, out d)) return null;
+        if (double.IsNaN(d) || double.IsInfinity(d)) return null;
+        return d;
+    }
+
+    void MakeDemo(double nowMs)
+    {
+        if (nowMs - lastDemoMs < demoInterval) return;
+        lastDemoMs = nowMs;
+        lock (queueLock) {
+            queue.Add(new FeedMsg { T = demoWords[rand.Next(demoWords.Length)] });
+            while (queue.Count > 60) { queue.RemoveAt(0); dropQueue++; }
+        }
+    }
+
+    // Unconditional every 3s; "fps" is the paced compositor/timer tick frequency
+    // over the real elapsed window (never zero while idle). Counters reset only
+    // after a successful file write.
+    void WriteStats(double nowMs)
+    {
+        try {
+            var lanes = new HashSet<int>();
+            for (int i = 0; i < items.Count; i++) lanes.Add(items[i].Lane);
+            int queued = QueueCount();
+            double elapsed = Math.Max(1.0, nowMs - statsWindowStartMs);
+            double fps = pacedFrames * 1000.0 / elapsed;
+            string opStr = opacity.ToString("0.00", CultureInfo.InvariantCulture);
+            string json = string.Format(CultureInfo.InvariantCulture,
+                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"gpu\",\"opacity\":{9},\"at\":{8},\"dropFull\":{10},\"queuePolicy\":\"{11}\"}}",
+                items.Count, queued, laneCount, lanes.Count, dropQueue, dropOld,
+                fps, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr, dropFull, queuePolicy);
+            File.WriteAllText(statsPath, json, new UTF8Encoding(false));
+            statsWindowStartMs = nowMs;
+            pacedFrames = 0;
+            if (wantStats) {
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "fps={0:N1}  onscreen={1}  lanes={2}/{3}  queued={4}", fps, items.Count, lanes.Count, laneCount, queued));
+            }
+        } catch { }
+    }
+
+    // =============== cleanup (render thread) ===============
+    void CleanupGpu()
+    {
+        if (items.Count > 0) {
+            for (int i = 0; i < items.Count; i++) ReleaseTile(items[i]);
+            items.Clear();
+        }
+        if (laneLast != null) {
+            for (int i = 0; i < laneLast.Length; i++) laneLast[i] = null;
+        }
+        Rel(dcompEffect); dcompEffect = null;
+        effectOpacityOk = false;
+        Rel(dcompVisual); dcompVisual = null;
+        Rel(dcompTarget); dcompTarget = null;
+        Rel(dcomp); dcomp = null;
+        Rel(d2dTarget); d2dTarget = null;
+        Rel(d2dCtx); d2dCtx = null;
+        Rel(d2dDevice); d2dDevice = null;
+        Rel(d2dFactory); d2dFactory = null;
+        Rel(swapChain); swapChain = null;
+        if (backbufferSurface != IntPtr.Zero) { try { Marshal.Release(backbufferSurface); } catch { } backbufferSurface = IntPtr.Zero; }
+        Rel(factory2); factory2 = null;
+        Rel(adapter); adapter = null;
+        Rel(dxgiDevice); dxgiDevice = null;
+        Rel(d3dDevice); d3dDevice = null;
+        if (d3dContext != IntPtr.Zero) { try { Marshal.Release(d3dContext); } catch { } d3dContext = IntPtr.Zero; }
+        VLog("cleanup", "GPU objects released");
+    }
+}

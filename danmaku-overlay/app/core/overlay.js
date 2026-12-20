@@ -21,11 +21,10 @@ function readOverlayStats() {
 
 function startOverlay(extraArgs) {
   if (runtime.overlay) return { ok: true, note: '已经在跑了' };
-  // 只有一套渲染：danmaku-dib.ps1 + DibOverlay.cs（32 位 DIB + UpdateLayeredWindow）。
-  // 原来那版 WPF 的 danmaku.ps1 在 90 条以上会掉到 60 帧、单核 87%，已删掉
   if (!fs.existsSync(cfg.OVERLAY_SCRIPT)) return { ok: false, note: '找不到 app\\danmaku-dib.ps1' };
   // 来源决定弹幕窗读哪个 feed：抖音直播读 danmaku.jsonl，短剧播放器读 danmaku-drama.jsonl
   const feed = runtime.sourceCfg.source === 'drama' ? cfg.DRAMA_FEED_FILE : cfg.FEED_FILE;
+  const renderer = runtime.overlayCfg.renderer === 'gpu' ? 'gpu' : 'dib';
   const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', cfg.OVERLAY_SCRIPT,
     '-Region', runtime.overlayCfg.region,
     '-FontSize', String(runtime.overlayCfg.fontSize),
@@ -33,6 +32,7 @@ function startOverlay(extraArgs) {
     '-Opacity', String(runtime.overlayCfg.opacity),
     '-MaxItems', String(cfg.maxItemsFor(runtime.overlayCfg.region)),
     '-Feed', feed,
+    '-Renderer', renderer,
   ].concat(extraArgs || []);
   const p = spawn(cfg.PS_EXE, argv, { windowsHide: false });
   runtime.overlay = p;
@@ -59,7 +59,7 @@ function startOverlay(extraArgs) {
     runtime.overlay = null;
     console.log(`弹幕窗起不来：${e.message}`);
   });
-  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%）`);
+  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%，渲染 ${renderer === 'gpu' ? 'GPU（失败自动回退 DIB）' : 'DIB'}）`);
   return { ok: true, note: '已启动' };
 }
 

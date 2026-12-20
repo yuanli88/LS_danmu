@@ -123,8 +123,12 @@ const clampSpeed = (v) => {
 // 弹幕窗 500ms 轮询 overlay-config.json，改完即时生效，不用重启
 const QUEUE_POLICIES = ['queue', 'drop'];
 
+// 渲染方式：dib（32 位 DIB + UpdateLayeredWindow）/ gpu（D3D11 + D2D/DirectComposition，跟随屏幕刷新）。
+// 启动参数，改了要重启弹幕窗；默认 dib，GPU 初始化失败时弹幕窗自动回退 DIB
+const RENDERERS = ['dib', 'gpu'];
+
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue' };
+  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', renderer: 'dib' };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
@@ -133,6 +137,7 @@ function loadOverlayCfg() {
     const speed = clampSpeed(saved.speed);
     if (speed !== null) cfg.speed = speed;
     if (QUEUE_POLICIES.includes(saved.queuePolicy)) cfg.queuePolicy = saved.queuePolicy;
+    if (RENDERERS.includes(saved.renderer)) cfg.renderer = saved.renderer;
   } catch {}
   return cfg;
 }
@@ -399,7 +404,7 @@ module.exports = {
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
-  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES,
+  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, RENDERERS,
   COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   PAGE_CLEAN_PRESETS, PAGE_CLEAN_DEFAULT, PAGE_CLEAN_STYLE_ID, parsePageCleanPreset, pageCleanPreset, pageCleanCss, cleanExpr, loadPageCleanCfg,
   SOURCES, SOURCE_NAMES, loadSourceCfg, loadDramaCfg,
