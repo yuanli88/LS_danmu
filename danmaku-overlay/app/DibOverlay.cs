@@ -138,6 +138,8 @@ public class DibOverlay
     class FeedMsg { public string T; }
 
     int dropQueue, dropOld;
+    int dropFull;                  // 丢弃模式（queuePolicy=drop）下轨道全满扔掉的条数
+    string queuePolicy = "queue";  // 满屏策略：queue 排队等空位 / drop 直接丢弃；PollCfg 500ms 读配置即时切换
     long feedPos;
     bool feedPrimed;   // 首次轮询要把位置跳到文件末尾，见 PollFeed
     double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs, lastCfgMs;
@@ -344,15 +346,22 @@ public class DibOverlay
     // 一次最多放 6 条：空轨道多的时候逐条放太慢，队列会堆起来
     void AdmitAll()
     {
-        int n = 0;
-        while (n < 6) {
+        int n = 0, tries = 0;
+        while (n < 6 && tries < 120) {
+            tries++;
             FeedMsg msg = null;
             lock (queueLock) {
                 if (queue.Count > 0) { msg = queue[0]; queue.RemoveAt(0); }
             }
             if (msg == null) break;
             if (!AddBubble(msg.T)) {
-                lock (queueLock) queue.Insert(0, msg);   // 挤不上去，放回队首等下一轮
+                // 没轨道：按满屏策略处理
+                if (queuePolicy == "drop") {
+                    // 丢弃模式：直接扔掉，不放回队列等下一轮；队里剩下的同样处理
+                    dropFull++;
+                    continue;
+                }
+                lock (queueLock) queue.Insert(0, msg);   // 排队模式：放回队首等下一轮
                 break;
             }
             n++;
@@ -679,6 +688,8 @@ public class DibOverlay
             if (v != null) opacity = Math.Max(0.2, Math.Min(1.0, v.Value));   // 下限跟 config.js 的 OPACITY_MIN 一致
             double? g = JsonNumber(txt, "laneGap");
             if (g != null) laneGap = (int)Math.Max(0, Math.Min(800, Math.Round(g.Value)));
+            string qp = JsonField(txt, "queuePolicy");
+            if (qp == "queue" || qp == "drop") queuePolicy = qp;
         } catch {
             // 正被控制端写入时可能读到半个文件，保持当前值，下次轮询再试
         }
@@ -731,9 +742,9 @@ public class DibOverlay
             lock (queueLock) queued = queue.Count;
             string opStr = opacity.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
             string json = string.Format(
-                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"dib\",\"opacity\":{9},\"at\":{8}}}",
+                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"dib\",\"opacity\":{9},\"at\":{8},\"dropFull\":{10},\"queuePolicy\":\"{11}\"}}",
                 items.Count, queued, laneCount, lanes.Count, dropQueue, dropOld,
-                frames / 3.0, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr);
+                frames / 3.0, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr, dropFull, queuePolicy);
             File.WriteAllText(statsPath, json, new UTF8Encoding(false));
             double fps = frames / 3.0;
             frames = 0;   // 不管打不打屏，都得清零，否则这个数会一路累加到没意义

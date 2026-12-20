@@ -1630,3 +1630,18 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - `README.md`：overlay-config.json 字段说明补 `laneGap`（改文件即时生效）。
 - **说明**：`laneGap` 只作用于「往上一条后面放新弹幕」的时机判断，已在屏上的弹幕不受影响；值越大同轨两条前后间距越大、同屏条数越少。
   要让 C# 改动生效需重启弹幕窗；`saveCfg()` 的保护逻辑需重启控制端（采集端）后生效，旧进程保存时仍会丢 `laneGap`。
+
+## 四十七、满屏弹幕策略：排队 / 丢弃（2026-12-20）
+
+需求：抖音直播弹幕窗轨道全满时，给用户两个选择——排队等空位，或直接丢弃。
+
+- **改动**：
+  - `app/DibOverlay.cs`：新增字段 `queuePolicy`（默认 `queue`，原行为）与计数 `dropFull`；
+    `AdmitAll()` 里 `AddBubble()` 返回 false（无可用轨道）时：`queue` 放回队首等下一轮，`drop` 直接丢弃并 `dropFull++`、继续排空队列；
+    `PollCfg()` 每 500ms 从 `overlay-config.json` 读 `queuePolicy`（只认 `queue`/`drop`），**切换即时生效、不用重启弹幕窗**；
+    `WriteStats()` 增加 `dropFull` 与 `queuePolicy` 字段。
+  - `app/core/config.js`：`QUEUE_POLICIES = ['queue','drop']`，`loadOverlayCfg()` 读入并校验 `queuePolicy`。
+  - `app/ui/api.js`：`/api/overlay/config` 接收 `queuePolicy`，归为即时生效项（不触发弹幕窗重启），写回 `overlay-config.json`。
+  - `app/control.html`：显示卡片新增「满屏时：排队 / 丢弃」分段按钮；弹幕窗状态行把 `dropFull` 计入「已丢」并按非零项展示明细。
+  - `README.md`、`tools/test/unit.test.js`：配置说明与 `loadOverlayCfg().queuePolicy` 单测同步。
+- **说明**：`queue` 即原有行为（队列上限 60，满后丢最旧的那层 `dropQueue` 仍在）；`drop` 不积压、屏上永远是最新弹幕，代价是高峰时会丢更多。

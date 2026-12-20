@@ -400,18 +400,23 @@ function startUi() {
           opacity = Number.isFinite(opacity) && opacity > 0
             ? cfg.clampOpacity(opacity)
             : runtime.overlayCfg.opacity;
+          const queuePolicy = cfg.QUEUE_POLICIES.includes(body.queuePolicy)
+            ? body.queuePolicy
+            : runtime.overlayCfg.queuePolicy;
 
-          // 区域、字号和流速是弹幕窗的启动参数，变了得重启；透明度是弹幕窗每 0.5 秒自己读文件的，
-          // 所以它变了不算 changed —— 拖动滑块时不该把正在飘的弹幕全清掉
+          // 区域、字号和流速是弹幕窗的启动参数，变了得重启；透明度、满屏策略是弹幕窗每 0.5 秒
+          // 自己读文件的，所以它们变了不算 changed —— 拖动滑块/切换策略时不该把正在飘的弹幕全清掉
           const changed = region !== runtime.overlayCfg.region
             || fontSize !== runtime.overlayCfg.fontSize
             || speed !== runtime.overlayCfg.speed;
           const opacityChanged = opacity !== runtime.overlayCfg.opacity;
+          const policyChanged = queuePolicy !== runtime.overlayCfg.queuePolicy;
           runtime.overlayCfg.region = region;
           runtime.overlayCfg.fontSize = fontSize;
           runtime.overlayCfg.speed = speed;
           runtime.overlayCfg.opacity = opacity;
-          if (changed || opacityChanged) saveCfg();
+          runtime.overlayCfg.queuePolicy = queuePolicy;
+          if (changed || opacityChanged || policyChanged) saveCfg();
 
           if (changed && runtime.overlay) {
             overlay.stopOverlay();
@@ -419,11 +424,15 @@ function startUi() {
             console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，流速 ${speed}px/s，弹幕窗已重启`);
             return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: runtime.overlayCfg });
           }
-          if (opacityChanged && runtime.overlay) {
-            return json(res, 200, { ok: true, note: `透明度 ${Math.round(opacity * 100)}%（即时生效）`, cfg: runtime.overlayCfg });
-          }
-          if (opacityChanged) {
-            return json(res, 200, { ok: true, note: `透明度 ${Math.round(opacity * 100)}%，开弹幕窗时生效`, cfg: runtime.overlayCfg });
+          const liveNotes = [];
+          if (opacityChanged) liveNotes.push(`透明度 ${Math.round(opacity * 100)}%`);
+          if (policyChanged) liveNotes.push(`满屏时${queuePolicy === 'drop' ? '丢弃' : '排队'}`);
+          if (liveNotes.length) {
+            return json(res, 200, {
+              ok: true,
+              note: liveNotes.join('，') + (runtime.overlay ? '（即时生效）' : '，开弹幕窗时生效'),
+              cfg: runtime.overlayCfg,
+            });
           }
           return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: runtime.overlayCfg });
         }

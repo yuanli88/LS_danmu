@@ -134,6 +134,18 @@ test('config: 夹紧与档位', () => {
   assert.equal(cfg.loadDramaCfg().earlyMs, 250);
 });
 
+test('config: overlay queuePolicy 默认排队、只认 queue/drop', () => {
+  const f = cfg.CFG_FILE;
+  try { fs.rmSync(f, { force: true }); } catch {}
+  assert.equal(cfg.loadOverlayCfg().queuePolicy, 'queue');
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ region: 'half', queuePolicy: 'drop' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().queuePolicy, 'drop');
+  fs.writeFileSync(f, JSON.stringify({ queuePolicy: 'bogus' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().queuePolicy, 'queue');
+  fs.rmSync(f, { force: true });
+});
+
 test('rooms: parseInput 只认房间号与抖音链接', () => {
   assert.deepEqual(rooms.parseInput('123456'), { room: '123456', url: 'https://live.douyin.com/123456' });
   assert.deepEqual(rooms.parseInput('https://live.douyin.com/504448096643'), { room: '504448096643', url: 'https://live.douyin.com/504448096643' });

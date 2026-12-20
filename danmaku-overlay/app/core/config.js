@@ -117,8 +117,14 @@ const clampSpeed = (v) => {
   return Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(n)));
 };
 
+// 满屏（所有轨道都占着）时新弹幕怎么处理：
+//   queue（默认）— 排队，等轨道空出来再上屏
+//   drop          — 丢弃，不积压、不延迟
+// 弹幕窗 500ms 轮询 overlay-config.json，改完即时生效，不用重启
+const QUEUE_POLICIES = ['queue', 'drop'];
+
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180 };
+  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue' };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
@@ -126,6 +132,7 @@ function loadOverlayCfg() {
     if (Number.isFinite(saved.opacity)) cfg.opacity = clampOpacity(saved.opacity);
     const speed = clampSpeed(saved.speed);
     if (speed !== null) cfg.speed = speed;
+    if (QUEUE_POLICIES.includes(saved.queuePolicy)) cfg.queuePolicy = saved.queuePolicy;
   } catch {}
   return cfg;
 }
@@ -392,7 +399,7 @@ module.exports = {
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
-  SPEED_MIN, SPEED_MAX, clampSpeed,
+  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES,
   COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   PAGE_CLEAN_PRESETS, PAGE_CLEAN_DEFAULT, PAGE_CLEAN_STYLE_ID, parsePageCleanPreset, pageCleanPreset, pageCleanCss, cleanExpr, loadPageCleanCfg,
   SOURCES, SOURCE_NAMES, loadSourceCfg, loadDramaCfg,

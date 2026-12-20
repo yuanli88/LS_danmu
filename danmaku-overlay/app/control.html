@@ -438,8 +438,16 @@
         <input type="range" id="op" min="20" max="100" step="5" value="95" aria-label="透明度">
         <span class="num" id="op-val" aria-hidden="true">95%</span>
       </div>
+      <div class="row">
+        <span class="k" id="qp-k">满屏时</span>
+        <div class="chips" id="queue-policy" role="group" aria-labelledby="qp-k">
+          <button class="chip" data-policy="queue" aria-pressed="false">排队</button>
+          <button class="chip" data-policy="drop" aria-pressed="false">丢弃</button>
+        </div>
+        <span class="tip">轨道都占满时：排队 = 等有空位再上屏；丢弃 = 直接扔掉不积压</span>
+      </div>
     </div>
-    <p class="card-tips"><span>字号、流速松手后生效，弹幕窗会重启一下；透明度拖动立刻生效，不用重启。</span></p>
+    <p class="card-tips"><span>字号、流速松手后生效，弹幕窗会重启一下；透明度、满屏策略立刻生效，不用重启。</span></p>
   </section>
 
   <section class="card" id="sec-filter" aria-labelledby="h-filter">
@@ -640,6 +648,11 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    document.querySelectorAll('#queue-policy .chip').forEach((b) => {
+      const on = b.dataset.policy === (cfg.queuePolicy || 'queue');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const fs = $('fs');
     // 正在拖的时候别被每秒的刷新拽回去
     if (document.activeElement !== fs) {
@@ -769,15 +782,19 @@ function paint(s){
   const ov = s.overlayStats;
   const ovLine = $('s-ov');
   if (ov) {
-    const lost = (ov.dropQueue || 0) + (ov.dropOld || 0);
+    const lost = (ov.dropQueue || 0) + (ov.dropOld || 0) + (ov.dropFull || 0);
     const fps = Number.isFinite(ov.fps) ? `，${Math.round(ov.fps)} 帧` : '';
     // 上限跟着区域走，直接显示"屏上 N/上限"，免得"已丢"那个数和采集那边混起来。
     // 0 表示不设上限，这时候不显示分母
     const cap = (s.overlayCfg && s.overlayCfg.maxItems) || 0;
     ovLine.style.display = '';
     ovLine.className = 'ov-line' + (lost ? ' warnv' : '');
+    const lostParts = [];
+    if (ov.dropFull) lostParts.push(`满屏丢弃 ${ov.dropFull}`);
+    if (ov.dropQueue) lostParts.push(`队列满 ${ov.dropQueue}`);
+    if (ov.dropOld) lostParts.push(`到上限挤掉 ${ov.dropOld}`);
     ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
-      (lost ? `，已丢 ${lost} 条（队列满 ${ov.dropQueue}，到上限挤掉 ${ov.dropOld}）` : '，没丢过');
+      (lost ? `，已丢 ${lost} 条（${lostParts.join('，')}）` : '，没丢过');
     $('s-overlay-s').textContent = `屏上 ${ov.onscreen}${cap ? '/' + cap : ''} · 排队 ${ov.queued}`;
     $('s-overlay-s').className = 'm-s' + (lost ? ' warnv' : '');
   } else {
@@ -1214,6 +1231,13 @@ $('regions').onclick = (e) => {
   const b = e.target.closest('button[data-region]');
   if (!b || b.classList.contains('on')) return;
   applyCfg({ region: b.dataset.region });
+};
+
+// 满屏策略：弹幕窗 500ms 读一次 overlay-config.json，点选立刻生效，不用重启
+$('queue-policy').onclick = (e) => {
+  const b = e.target.closest('button[data-policy]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ queuePolicy: b.dataset.policy });
 };
 
 $('fs').oninput = () => {

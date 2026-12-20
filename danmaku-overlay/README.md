@@ -107,8 +107,8 @@ danmaku-overlay/
 两套来源**互不串台**：弹幕窗启动时由后端按当前来源传 `-Feed` 参数（`danmaku-dib.ps1 -Feed <路径>`），
 抖音读 `danmaku.jsonl`，短剧读 `danmaku-drama.jsonl`。同一时刻只跑一个来源（顶栏分段控件切换）。
 
-配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`，
-其中透明度与 `laneGap` 改文件即时生效，其余重启弹幕窗生效）、
+配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`，
+其中透明度、`laneGap`、`queuePolicy` 改文件即时生效，其余重启弹幕窗生效；`queuePolicy` 取 `queue`（默认，排队等空位）或 `drop`（直接丢弃））、
 `keyword-filter.json`（关键词，**两套来源共用**）、`danmaku-config.json`（抖音上屏冷却）、
 `room-tidy-config.json`（进房自动整理）、
 `page-clean-config.json`（画面清理档位，默认 `{"preset":1,"fullscreenOnly":false}`）、
