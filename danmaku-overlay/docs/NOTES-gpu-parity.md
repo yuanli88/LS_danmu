@@ -545,3 +545,9 @@ for i in 1 2 3 4 5; do printf '{"t":"live-%d"}\n' "$i"; done >> runtime/test-gpu
 - [ ] 仅在生产实例按既定流程回归（普通权限启动，不要用会杀进程的脚本）：小黄鸭窗口捕获模式下抓浏览器画面不含弹幕窗；补帧帧数不因弹幕窗波动。
 - [ ] 检查生产 `runtime/overlay-stats.json` 的 `at` 在 15 秒内、`renderer` 正确；控制中心面板「弹幕窗」行正常显示，不把 `queued`/`dropQueue`/`dropFull` 混在一起。
 - [ ] 确认 `C:\Users\001\danmaku-overlay\runtime\`（仓库外空目录）未被误写；所有临时测试目录已清理。
+
+### 11. 选卡（2026-12-20 追加，CHANGELOG 第五十节）
+
+- `GpuOverlay.Run` 现在是 13 参（第 13 参 `adapterMode`：`auto`/`discrete`/`integrated`）；`danmaku-dib.ps1 -Adapter` 透传。`auto` 时行为与第 1–10 节记录完全一致（`D3D11CreateDevice(HARDWARE)` 默认顺序）。
+- `overlay-stats.json` 在 GPU 下多出 `adapter`（实际适配器名）与 `adapterMode`（**实际生效**模式；显式选卡失败回退后为 `auto`）。DIB 统计不带这两个字段。
+- 因此上文 §3.1 关于 `loadOverlayCfg` / `/api/overlay/config` 的字段清单、§3.2 的 13 字段清单，已是选卡之前的状态；现状：`loadOverlayCfg` 还返回 `renderer`、`gpuAdapter`，API 的 `changed` 还包含 `renderer`、`gpuAdapter`。

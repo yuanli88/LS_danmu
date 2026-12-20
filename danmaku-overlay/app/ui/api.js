@@ -405,13 +405,16 @@ function startUi() {
             : runtime.overlayCfg.queuePolicy;
           const curRenderer = runtime.overlayCfg.renderer || 'dib';
           const renderer = cfg.RENDERERS.includes(body.renderer) ? body.renderer : curRenderer;
+          const curAdapter = runtime.overlayCfg.gpuAdapter || 'auto';
+          const gpuAdapter = cfg.ADAPTERS.includes(body.gpuAdapter) ? body.gpuAdapter : curAdapter;
 
-          // 区域、字号、流速和渲染方式是弹幕窗的启动参数，变了得重启；透明度、满屏策略是弹幕窗每 0.5 秒
+          // 区域、字号、流速、渲染方式和 GPU 选卡是弹幕窗的启动参数，变了得重启；透明度、满屏策略是弹幕窗每 0.5 秒
           // 自己读文件的，所以它们变了不算 changed —— 拖动滑块/切换策略时不该把正在飘的弹幕全清掉
           const changed = region !== runtime.overlayCfg.region
             || fontSize !== runtime.overlayCfg.fontSize
             || speed !== runtime.overlayCfg.speed
-            || renderer !== curRenderer;
+            || renderer !== curRenderer
+            || gpuAdapter !== curAdapter;
           const opacityChanged = opacity !== runtime.overlayCfg.opacity;
           const policyChanged = queuePolicy !== runtime.overlayCfg.queuePolicy;
           runtime.overlayCfg.region = region;
@@ -420,12 +423,14 @@ function startUi() {
           runtime.overlayCfg.opacity = opacity;
           runtime.overlayCfg.queuePolicy = queuePolicy;
           runtime.overlayCfg.renderer = renderer;
+          runtime.overlayCfg.gpuAdapter = gpuAdapter;
           if (changed || opacityChanged || policyChanged) saveCfg();
 
           if (changed && runtime.overlay) {
             overlay.stopOverlay();
             overlay.startOverlay();
-            console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，流速 ${speed}px/s，渲染 ${renderer === 'gpu' ? 'GPU' : 'DIB'}，弹幕窗已重启`);
+            const adapterName = { auto: '自动', discrete: '独显', integrated: '核显' }[gpuAdapter] || '自动';
+            console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，流速 ${speed}px/s，渲染 ${renderer === 'gpu' ? 'GPU（选卡 ' + adapterName + '）' : 'DIB'}，弹幕窗已重启`);
             return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: runtime.overlayCfg });
           }
           const liveNotes = [];

@@ -1676,3 +1676,28 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **探针 `tools/gpu-probe/run-gpu-probe.ps1`**：新增跨进程命中探测（独立 powershell 子进程等窗口出现后等 1.2s，多点 `WindowFromPoint` 并读 `GWL_EXSTYLE`，结束时输出 `CLICK-THROUGH: PASS/FAIL`）。
 - **验证**：修改前探针复现 `CLICK-THROUGH: FAIL`（`isSelf=True`）；修改后 Demo 与真实 feed 两种模式均 `PASS`（`isSelf=False`，`exstyle=0x082800A8 layered=True`），`renderer=gpu`、13 字段齐全、pacedFps 164.6、exit 0；截图像素对比确认弹幕正常上屏（桌面 (20,20,20) → 弹幕 (237,237,237)）；`-SelfTestInitFail` 仍 exit 10，`-SelfTestHotkeyMs` 仍正常退出；`danmaku-dib.ps1 -Renderer gpu` 隔离启动正常；`npm test` 12/12、`node tools/check-syntax.js` 24 文件通过。
 - **待人工验收**：真鼠标点击/拖动/滚动下层窗口、GPU 窗可见性、置顶、F11 全屏视频之上、小黄鸭窗口捕获不含弹幕窗、DPI 125%/150%。
+
+## 五十、GPU 弹幕窗显式选卡：独显 / 核显 / 自动（2026-12-20）
+
+需求：GPU 弹幕窗默认在核显（Intel UHD Graphics）上渲染，本机还有 NVIDIA GeForce RTX 4060 Laptop GPU，希望能选用独显。
+
+- **`app/GpuOverlay.cs`**：
+  - 新增 COM 互操作 `IDXGIAdapter1`（`GetDesc1` 取适配器描述与软件标志）、`IDXGIFactory1`（`EnumAdapters1`）、`IDXGIFactory6`（槽 29 `EnumAdapterByGpuPreference`，IID `c1b6694f-ff09-44a9-b03c-77900a0a1d17`，QI 失败回退 `EnumAdapters1`）与 `CreateDXGIFactory1` P/Invoke。
+  - `Run` 新增 13 参重载（第 13 参 `adapterMode`：`auto`/`discrete`/`integrated`，其余值归 `auto`）；保留原 12 参签名转发 `auto`，旧调用不受影响。
+  - `PickAdapter`：`auto` 不枚举，走原 `D3D11CreateDevice(HARDWARE)` 默认顺序（行为完全不变）；`discrete` 用 `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE`、`integrated` 用 `MINIMUM_POWER` 枚举，跳过 `DXGI_ADAPTER_FLAG_SOFTWARE` 适配器，取第一个硬件适配器并以 `D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, ...)` 显式创建。
+  - `FallbackOrFail`：显式选卡后，任一步（设备创建 / `GetParent` / `CreateSwapChainForComposition` / `GetBuffer` / D2D / DComp / `SetRoot` / `Commit`）失败，记录日志并回退系统默认适配器（`auto`）重试一次（`autoFallbackTried` 防止递归）；再失败走 WARP，再失败退出码 10 由启动脚本回退 DIB。
+  - `overlay-stats.json` 增加 `adapter`（实际使用的适配器名，JSON 转义）与 `adapterMode`（**实际生效**模式：显式选卡成功为 `discrete`/`integrated`，回退后报 `auto`），共 15 字段；`GPU init complete` 日志改为 `mode=<生效> requested=<请求>`。
+  - 探针自检钩子 `DANMAKU_GPU_SELFTEST_ADAPTERFAIL=1`：强制显式适配器创建失败，用于验证回退分支。
+- **`app/danmaku-dib.ps1`**：加 `-Adapter auto|discrete|integrated`（默认 `auto`），仅 `-Renderer gpu` 时作为第 13 参传给 `GpuOverlay.Run`。
+- **`app/core/config.js`**：`ADAPTERS=['auto','discrete','integrated']`，`loadOverlayCfg().gpuAdapter` 默认 `auto`、非法值回退（旧配置文件无此字段保持 `auto`）。
+- **`app/core/overlay.js`**：启动参数追加 `-Adapter`，启动日志显示选卡档位。
+- **`app/ui/api.js`**：`/api/overlay/config` 接收 `gpuAdapter`，非法值忽略；纳入 `changed`（启动参数，变化时重启弹幕窗）；`saveCfg()` 经 `state.js` 合并写回。
+- **`app/control.html`**：「显示」卡新增「显卡：自动 / 独显 / 核显」分段控件与提示语；回显与点击事件 `applyCfg({ gpuAdapter })`；弹幕窗状态行显示实际适配器与模式（如 `GPU 渲染（NVIDIA GeForce RTX 4060 Laptop GPU，独显）`，请求独显但实际回退 auto 时标注 `独显不可用已回退自动`）；卡片提示语补上「显卡」。
+- **`tools/gpu-probe/run-gpu-probe.ps1`**：新增 `-Adapter` 参数（同三档）、`-SelfTestAdapterFail` 开关、帮助注释；`Run` 调用改 13 参；stats 校验从 13 字段扩到 15 字段并打印 `adapter`/`adapterMode`。
+- **`tools/test/unit.test.js`**：新增 `gpuAdapter` 单测（默认 `auto`、三档合法值、非法值回退、旧配置无字段保持 `auto`）。
+- **验证（主 agent）**：
+  - 探针编译通过；`-Adapter discrete` → `adapter=NVIDIA GeForce RTX 4060 Laptop GPU`、`adapterMode=discrete`、`explicit=True requestedIndex=0`、pacedFps≈165、`CLICK-THROUGH: PASS`、exit 0；`-Adapter integrated` → `Intel(R) UHD Graphics`、`adapterMode=integrated`、PASS；`-Adapter auto` → `Intel(R) UHD Graphics`、`adapterMode=auto`（与改前一致）、PASS。
+  - `-Adapter discrete -SelfTestAdapterFail` → 日志 `explicit adapter ... failed hr=0x8007000E; falling back to system default`，最终 `adapter=Intel(R) UHD Graphics`、`adapterMode=auto`、exit 0、PASS。
+  - 隔离启动 `danmaku-dib.ps1 -Renderer gpu -Adapter discrete` → stats `adapter=NVIDIA...`、`adapterMode=discrete`；隔离控制中心实例 `POST /api/overlay/config` 保存/回显/非法值忽略、`POST /api/overlay/start` 后 stats 为 RTX 4060 + discrete。
+  - `npm test` 13/13、`node tools/check-syntax.js` 24 文件通过。
+- **待人工验收**：控制中心实点「独显/核显/自动」切换后弹幕窗重启与新窗口实际显卡；独显渲染下弹幕观感/耗电/发热；Optimus 机型上 F11 全屏视频之上可见性。

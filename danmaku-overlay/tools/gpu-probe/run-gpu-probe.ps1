@@ -8,6 +8,17 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Feed C:\temp\probe\danmaku.jsonl -Stats -Seconds 9
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Demo -Stats -HotCfg -Seconds 9 -ShotPath C:\temp\gpu-p2.png
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Feed C:\temp\probe\danmaku.jsonl -Seconds 19
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Demo -Stats -Adapter discrete -Seconds 9
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Demo -Stats -Adapter integrated -Seconds 9
+
+  -Adapter auto|discrete|integrated (default auto):
+    - auto: keep the system default adapter order (same as before)
+    - discrete / integrated: ask DXGI (IDXGIFactory6::EnumAdapterByGpuPreference)
+      for the high-performance / minimum-power hardware adapter and create the
+      D3D11 device explicitly on it; if any GPU init step fails, the engine
+      falls back to auto once, then WARP, then exit 10 (DIB fallback)
+    - the chosen adapter and mode are printed in the [gpu] log and reported in
+      overlay-stats.json as "adapter" / "adapterMode"
 
   What it does:
     - compiles app\GpuOverlay.cs with Add-Type (PS 5.1, C# 5, pure ASCII source,
@@ -36,6 +47,8 @@ param(
   [double]$Opacity = 0.95,
   [int]$Margin = 48,
   [ValidateSet('full', 'half', 'quarter')][string]$Region = 'full',
+  # GPU adapter preference passed to [GpuOverlay]::Run (-Adapter)
+  [ValidateSet('auto', 'discrete', 'integrated')][string]$Adapter = 'auto',
   [switch]$Demo,
   [int]$DemoInterval = 900,
   [switch]$Stats,
@@ -60,6 +73,9 @@ param(
   [int]$ShotDelayMs = 0,
   # Self-test: force GPU init failure (expect exit code 10, no stats, no leftover window)
   [switch]$SelfTestInitFail,
+  # Self-test: force the explicit adapter (discrete/integrated) path to fail;
+  # expect a fallback to the system default adapter (auto) and a normal run
+  [switch]$SelfTestAdapterFail,
   # Self-test: skip the compositor clock and exercise the 90fps timer fallback
   [switch]$ForceTimerPace,
   # Self-test: post WM_HOTKEY (id 1) to the overlay window after N ms (0 = off);
@@ -130,7 +146,7 @@ $cfgJson = '{"region":"' + $Region + '","fontSize":' + $FontSize + ',"opacity":'
 Write-Host ("[probe] runtimeDir=" + $rtFull)
 Write-Host ("[probe] feed=" + $feedPath + "  stats=" + $statsPath + "  cfg=" + $cfgPath)
 Write-Host ("[probe] initial cfg=" + $cfgJson)
-Write-Host ("[probe] args: seconds=" + $Seconds + " demo=" + [bool]$Demo + " demoInterval=" + $DemoInterval + " stats=" + [bool]$Stats + " region=" + $Region + " fontSize=" + $FontSize + " speed=" + $Speed + " opacity=" + $Opacity + " margin=" + $Margin + " maxItems=" + $MaxItems)
+Write-Host ("[probe] args: seconds=" + $Seconds + " demo=" + [bool]$Demo + " demoInterval=" + $DemoInterval + " stats=" + [bool]$Stats + " region=" + $Region + " fontSize=" + $FontSize + " speed=" + $Speed + " opacity=" + $Opacity + " margin=" + $Margin + " maxItems=" + $MaxItems + " adapter=" + $Adapter)
 
 if (-not $Demo) {
   if ($Prewrite -gt 0) {
@@ -397,6 +413,14 @@ Write-Host "[probe] DANMAKU_GPU_DEBUG=1 (verbose [gpu] logs)"
 if ($SelfTestInitFail) {
   $env:DANMAKU_GPU_SELFTEST_INITFAIL = '1'
   Write-Host "[probe] SELFTEST: forcing GPU init failure (expect exit code 10)"
+} else {
+  $env:DANMAKU_GPU_SELFTEST_INITFAIL = ''
+}
+if ($SelfTestAdapterFail) {
+  $env:DANMAKU_GPU_SELFTEST_ADAPTERFAIL = '1'
+  Write-Host ("[probe] SELFTEST: forcing explicit adapter (" + $Adapter + ") failure (expect fallback to auto, exit code 0)")
+} else {
+  $env:DANMAKU_GPU_SELFTEST_ADAPTERFAIL = ''
 }
 if ($SelfTestHotkeyMs -gt 0) {
   [GpuProbeCtl]::PostHotkeyAfter($SelfTestHotkeyMs)
@@ -409,12 +433,12 @@ if ($ForceTimerPace) {
 }
 
 # ---------------------------------------------------------------------------
-# Run the GPU overlay (same 12-arg contract as DibOverlay.Run)
+# Run the GPU overlay (12-arg contract + adapter mode)
 # ---------------------------------------------------------------------------
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $code = 1
 try {
-  $code = [GpuOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region, [bool]$Demo, $DemoInterval, [bool]$Stats, $feedPath, $statsPath, $cfgPath)
+  $code = [GpuOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region, [bool]$Demo, $DemoInterval, [bool]$Stats, $feedPath, $statsPath, $cfgPath, $Adapter)
 } catch {
   Write-Host ("[probe] Run threw: " + $_.Exception.GetType().Name + ": " + $_.Exception.Message)
   if ($_.Exception.InnerException) {
@@ -439,13 +463,21 @@ if (Test-Path -LiteralPath $statsPath) {
   $raw = [IO.File]::ReadAllText($statsPath, [Text.Encoding]::UTF8)
   Write-Host ("[probe] stats=" + $raw)
   $missing = @()
-  foreach ($k in @('onscreen','queued','lanes','lanesUsed','dropQueue','dropOld','fps','region','renderer','opacity','at','dropFull','queuePolicy')) {
+  foreach ($k in @('onscreen','queued','lanes','lanesUsed','dropQueue','dropOld','fps','region','renderer','opacity','at','dropFull','queuePolicy','adapter','adapterMode')) {
     if ($raw -notmatch ('"' + $k + '"\s*:')) { $missing += $k }
   }
   if ($missing.Count -eq 0) {
-    Write-Host "[probe] stats fields: all 13 present"
+    Write-Host "[probe] stats fields: all 15 present"
   } else {
     Write-Host ("[probe] stats MISSING fields: " + ($missing -join ','))
+  }
+  if ($raw -match '"adapter"\s*:\s*"([^"]*)"') {
+    Write-Host ("[probe] stats adapter=" + $Matches[1])
+  } else {
+    Write-Host "[probe] stats adapter is EMPTY (no GPU adapter?)"
+  }
+  if ($raw -match '"adapterMode"\s*:\s*"([^"]*)"') {
+    Write-Host ("[probe] stats adapterMode=" + $Matches[1] + " (requested " + $Adapter + ")")
   }
   if ($raw -match '"renderer"\s*:\s*"gpu"') {
     Write-Host "[probe] stats renderer=gpu OK"

@@ -25,6 +25,7 @@ function startOverlay(extraArgs) {
   // 来源决定弹幕窗读哪个 feed：抖音直播读 danmaku.jsonl，短剧播放器读 danmaku-drama.jsonl
   const feed = runtime.sourceCfg.source === 'drama' ? cfg.DRAMA_FEED_FILE : cfg.FEED_FILE;
   const renderer = runtime.overlayCfg.renderer === 'gpu' ? 'gpu' : 'dib';
+  const adapter = cfg.ADAPTERS.includes(runtime.overlayCfg.gpuAdapter) ? runtime.overlayCfg.gpuAdapter : 'auto';
   const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', cfg.OVERLAY_SCRIPT,
     '-Region', runtime.overlayCfg.region,
     '-FontSize', String(runtime.overlayCfg.fontSize),
@@ -33,6 +34,7 @@ function startOverlay(extraArgs) {
     '-MaxItems', String(cfg.maxItemsFor(runtime.overlayCfg.region)),
     '-Feed', feed,
     '-Renderer', renderer,
+    '-Adapter', adapter,
   ].concat(extraArgs || []);
   const p = spawn(cfg.PS_EXE, argv, { windowsHide: false });
   runtime.overlay = p;
@@ -59,7 +61,8 @@ function startOverlay(extraArgs) {
     runtime.overlay = null;
     console.log(`弹幕窗起不来：${e.message}`);
   });
-  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%，渲染 ${renderer === 'gpu' ? 'GPU（失败自动回退 DIB）' : 'DIB'}）`);
+  const adapterName = { auto: '自动', discrete: '独显', integrated: '核显' }[adapter] || '自动';
+  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%，渲染 ${renderer === 'gpu' ? 'GPU（选卡 ' + adapterName + '，失败自动回退 DIB）' : 'DIB'}）`);
   return { ok: true, note: '已启动' };
 }
 

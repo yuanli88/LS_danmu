@@ -454,8 +454,17 @@
         </div>
         <span class="tip">GPU 跟随屏幕刷新；切换会重启弹幕窗，初始化失败自动回退 DIB</span>
       </div>
+      <div class="row">
+        <span class="k" id="adapter-k">显卡</span>
+        <div class="chips" id="adapters" role="group" aria-labelledby="adapter-k">
+          <button class="chip" data-adapter="auto" aria-pressed="false">自动</button>
+          <button class="chip" data-adapter="discrete" aria-pressed="false">独显</button>
+          <button class="chip" data-adapter="integrated" aria-pressed="false">核显</button>
+        </div>
+        <span class="tip">仅 GPU 渲染生效：自动 = 系统默认；独显/核显显式选卡，失败自动回退自动，再失败回退 DIB</span>
+      </div>
     </div>
-    <p class="card-tips"><span>字号、流速、渲染方式改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
+    <p class="card-tips"><span>字号、流速、渲染方式、显卡改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
   </section>
 
   <section class="card" id="sec-filter" aria-labelledby="h-filter">
@@ -666,6 +675,11 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    document.querySelectorAll('#adapters .chip').forEach((b) => {
+      const on = b.dataset.adapter === (cfg.gpuAdapter || 'auto');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const fs = $('fs');
     // 正在拖的时候别被每秒的刷新拽回去
     if (document.activeElement !== fs) {
@@ -808,8 +822,13 @@ function paint(s){
     if (ov.dropOld) lostParts.push(`到上限挤掉 ${ov.dropOld}`);
     // stats 里的 renderer 是弹幕窗实际生效的引擎：配置选了 GPU 但回报 DIB = 初始化失败已回退
     const rn = ov.renderer === 'gpu' ? 'GPU' : ov.renderer === 'dib' ? 'DIB' : '';
+    const wantAdapter = cfg && cfg.gpuAdapter && cfg.gpuAdapter !== 'auto' ? { discrete: '独显', integrated: '核显' }[cfg.gpuAdapter] : '';
+    const fellBack = rn === 'GPU' && wantAdapter && ov.adapterMode === 'auto';
+    const ad = ov.renderer === 'gpu' && ov.adapter
+      ? `（${ov.adapter}${ov.adapterMode && ov.adapterMode !== 'auto' ? '，' + ({ discrete: '独显', integrated: '核显' }[ov.adapterMode] || ov.adapterMode) : ''}${fellBack ? '，' + wantAdapter + '不可用已回退自动' : ''}）`
+      : '';
     const rendererTxt = rn
-      ? `，${rn} 渲染${rn === 'DIB' && cfg && cfg.renderer === 'gpu' ? '（GPU 不可用，已回退）' : ''}`
+      ? `，${rn} 渲染${ad}${rn === 'DIB' && cfg && cfg.renderer === 'gpu' ? '（GPU 不可用，已回退）' : ''}`
       : '';
     ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}${rendererTxt}` +
       (lost ? `，已丢 ${lost} 条（${lostParts.join('，')}）` : '，没丢过');
@@ -1263,6 +1282,13 @@ $('renderers').onclick = (e) => {
   const b = e.target.closest('button[data-renderer]');
   if (!b || b.classList.contains('on')) return;
   applyCfg({ renderer: b.dataset.renderer });
+};
+
+// GPU 选卡（自动 / 独显 / 核显）：启动参数，切换后由后端重启弹幕窗
+$('adapters').onclick = (e) => {
+  const b = e.target.closest('button[data-adapter]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ gpuAdapter: b.dataset.adapter });
 };
 
 $('fs').oninput = () => {

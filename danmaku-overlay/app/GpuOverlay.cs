@@ -71,6 +71,73 @@ using System.Threading;
 [ComImport, Guid("db6f6ddb-ac77-4e88-8253-819df9bbf140"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ID3D11Device { }
 
+// IDXGIAdapter1: IDXGIAdapter (GetParent=6, EnumOutputs=7, GetDesc=8) + slot 9
+// GetDesc1 (needed for the software-adapter flag).
+[ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIAdapter1
+{
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] int M06_GetParent(ref Guid riid, out IDXGIFactory2 parent);
+    [PreserveSig] IntPtr M07_EnumOutputs();
+    [PreserveSig] int M08_GetDesc(out DXGI_ADAPTER_DESC desc);
+    [PreserveSig] IntPtr M09_CheckInterfaceSupport();
+    [PreserveSig] int M10_GetDesc1(out DXGI_ADAPTER_DESC1 desc);
+}
+
+// IDXGIFactory1: IDXGIFactory (slots 7..11 placeholders) + slot 12 EnumAdapters1
+// + IsCurrent (13). Only EnumAdapters1 is called.
+[ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIFactory1
+{
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] IntPtr M06_GetParent();
+    [PreserveSig] IntPtr M07_EnumAdapters();
+    [PreserveSig] IntPtr M08_MakeWindowAssociation();
+    [PreserveSig] IntPtr M09_GetWindowAssociation();
+    [PreserveSig] IntPtr M10_CreateSwapChain();
+    [PreserveSig] IntPtr M11_CreateSoftwareAdapter();
+    [PreserveSig] int M12_EnumAdapters1(int index, out IDXGIAdapter1 adapter);
+    [PreserveSig] IntPtr M13_IsCurrent();
+}
+
+// IDXGIFactory6 (Win10 1803+): adds EnumAdapterByGpuPreference at slot 29.
+// Queried from IDXGIFactory1; a failed QI falls back to EnumAdapters1.
+[ComImport, Guid("c1b6694f-ff09-44a9-b03c-77900a0a1d17"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDXGIFactory6
+{
+    [PreserveSig] IntPtr M03_SetPrivateData();
+    [PreserveSig] IntPtr M04_SetPrivateDataInterface();
+    [PreserveSig] IntPtr M05_GetPrivateData();
+    [PreserveSig] IntPtr M06_GetParent();
+    [PreserveSig] IntPtr M07_EnumAdapters();
+    [PreserveSig] IntPtr M08_MakeWindowAssociation();
+    [PreserveSig] IntPtr M09_GetWindowAssociation();
+    [PreserveSig] IntPtr M10_CreateSwapChain();
+    [PreserveSig] IntPtr M11_CreateSoftwareAdapter();
+    [PreserveSig] IntPtr M12_EnumAdapters1();
+    [PreserveSig] IntPtr M13_IsCurrent();
+    [PreserveSig] IntPtr M14_IsWindowedStereoEnabled();
+    [PreserveSig] IntPtr M15_CreateSwapChainForHwnd();
+    [PreserveSig] IntPtr M16_CreateSwapChainForCoreWindow();
+    [PreserveSig] IntPtr M17_GetSharedResourceAdapterLuid();
+    [PreserveSig] IntPtr M18_RegisterStereoStatusWindow();
+    [PreserveSig] IntPtr M19_RegisterStereoStatusEvent();
+    [PreserveSig] IntPtr M20_UnregisterStereoStatus();
+    [PreserveSig] IntPtr M21_RegisterOcclusionStatusWindow();
+    [PreserveSig] IntPtr M22_RegisterOcclusionStatusEvent();
+    [PreserveSig] IntPtr M23_UnregisterOcclusionStatus();
+    [PreserveSig] IntPtr M24_CreateSwapChainForComposition();
+    [PreserveSig] IntPtr M25_GetCreationFlags();
+    [PreserveSig] IntPtr M26_EnumAdapterByLuid();
+    [PreserveSig] IntPtr M27_EnumWarpAdapter();
+    [PreserveSig] IntPtr M28_GetParent();
+    [PreserveSig] int M29_EnumAdapterByGpuPreference(int index, int gpuPreference, ref Guid riid, out IDXGIAdapter1 adapter);
+}
+
 [ComImport, Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IDXGIAdapter
 {
@@ -388,6 +455,15 @@ public struct DXGI_ADAPTER_DESC
     public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
     public long AdapterLuid;
 }
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct DXGI_ADAPTER_DESC1
+{
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+    public uint VendorId, DeviceId, SubSysId, Revision;
+    public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+    public long AdapterLuid;
+    public uint Flags;
+}
 
 // ===========================================================================
 public class GpuOverlay
@@ -430,6 +506,8 @@ public class GpuOverlay
     static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags,
         [In, MarshalAs(UnmanagedType.LPArray)] int[] featureLevels, uint featureLevelCount, uint sdkVersion,
         out ID3D11Device device, out int featureLevel, out IntPtr context);
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    static extern int CreateDXGIFactory1(ref Guid riid, out IDXGIFactory1 factory);
     [DllImport("d2d1.dll", ExactSpelling = true)]
     static extern int D2D1CreateFactory(int factoryType, ref Guid riid, ref int factoryOptions, out ID2D1Factory1 factory);
     [DllImport("dcomp.dll", ExactSpelling = true)]
@@ -444,6 +522,11 @@ public class GpuOverlay
     static readonly Guid IID_IDXGIFactory2 = new Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0");
     static readonly Guid IID_ID2D1Factory1 = new Guid("bb12d362-daee-4b9a-aa1d-14ba401cfa1f");
     static readonly Guid IID_IDCompositionDevice = new Guid("c37ea93a-e7aa-450d-b16f-9746cb0407f3");
+    static readonly Guid IID_IDXGIFactory1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+    static readonly Guid IID_IDXGIAdapter1 = new Guid("29038f61-3839-4626-91fd-086879011a05");
+    const uint DXGI_ADAPTER_FLAG_SOFTWARE = 0x2;
+    const int DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE = 2;   // xGPU > dGPU > iGPU
+    const int DXGI_GPU_PREFERENCE_MINIMUM_POWER = 1;      // iGPU > dGPU > xGPU
 
     // ---------------- constants ----------------
     const uint WS_POPUP = 0x80000000, WS_VISIBLE = 0x10000000;
@@ -480,6 +563,11 @@ public class GpuOverlay
     double speed, opacity;
     int laneGap = 48;                // same initial value as DibOverlay; PollCfg updates it
     string region, feedPath, statsPath, cfgPath;
+    string adapterMode = "auto";     // "auto" | "discrete" | "integrated" (startup arg; fixed at init)
+    bool explicitAdapter;            // true while trying the requested adapter; false after fallback to auto
+    bool autoFallbackTried;          // fallback to auto already happened once (prevents recursion)
+    string adapterName = "";         // DXGI description of the adapter actually used (stats/UI)
+    string driverUsed = "";          // "HARDWARE" | "WARP"
     string queuePolicy = "queue";    // same initial value as DibOverlay; PollCfg updates it
     bool demo, wantStats;
     int demoInterval;
@@ -596,17 +684,34 @@ public class GpuOverlay
     }
 
     // =============== entry ===============
-    // Signature identical to DibOverlay.Run. Returns the process exit code.
+    // Signature identical to DibOverlay.Run plus the optional trailing
+    // adapter preference ("auto" | "discrete" | "integrated"). Returns the
+    // process exit code.
     public static int Run(int fontSize, double speed, int maxItems, double opacity, int margin,
                           string region, bool demo, int demoInterval, bool wantStats,
                           string feedPath, string statsPath, string cfgPath)
+    {
+        return Run(fontSize, speed, maxItems, opacity, margin, region, demo, demoInterval, wantStats,
+            feedPath, statsPath, cfgPath, "auto");
+    }
+
+    public static int Run(int fontSize, double speed, int maxItems, double opacity, int margin,
+                          string region, bool demo, int demoInterval, bool wantStats,
+                          string feedPath, string statsPath, string cfgPath, string adapterMode)
     {
         GpuOverlay o = new GpuOverlay();
         o.fontSize = fontSize; o.speed = speed; o.maxItems = maxItems;
         o.opacity = opacity; o.margin = margin; o.region = region;
         o.demo = demo; o.demoInterval = demoInterval; o.wantStats = wantStats;
         o.feedPath = feedPath; o.statsPath = statsPath; o.cfgPath = cfgPath;
+        o.adapterMode = NormalizeAdapterMode(adapterMode);
         return o.RunCore();
+    }
+
+    static string NormalizeAdapterMode(string m)
+    {
+        if (m == "discrete" || m == "integrated") return m;
+        return "auto";
     }
 
     int RunCore()
@@ -854,36 +959,199 @@ public class GpuOverlay
         }
     }
 
+    // Enumerate the hardware adapters once (software adapters such as the
+    // Microsoft Basic Render Driver are skipped). Order depends on `pref`:
+    //   0  -> no GPU preference (plain DXGI enumeration)
+    //   1  -> minimum power  (iGPU first)
+    //   2  -> high performance (dGPU/xGPU first)
+    // Returns the number of entries written to `list` (up to max).
+    int EnumerateHardwareAdapters(int pref, IntPtr[] list, string[] names, int max)
+    {
+        int n = 0;
+        IDXGIFactory1 f1 = null;
+        IDXGIFactory6 f6 = null;
+        try {
+            Guid iid1 = IID_IDXGIFactory1;
+            int hr = CreateDXGIFactory1(ref iid1, out f1);
+            if (hr < 0 || f1 == null) {
+                VLog("adapter", "CreateDXGIFactory1 failed hr=" + Hex(hr));
+                return 0;
+            }
+            if (pref != 0) {
+                try { f6 = (IDXGIFactory6)f1; } catch { f6 = null; }
+            }
+            for (int i = 0; i < 16 && n < max; i++) {
+                IDXGIAdapter1 a = null;
+                hr = -1;
+                if (f6 != null) {
+                    Guid iidA = IID_IDXGIAdapter1;
+                    hr = f6.M29_EnumAdapterByGpuPreference(i, pref, ref iidA, out a);
+                } else {
+                    // Plain enumeration; on systems without IDXGIFactory6 the
+                    // first non-software adapter is the default (usually iGPU).
+                    hr = f1.M12_EnumAdapters1(i, out a);
+                }
+                if (hr < 0 || a == null) break;
+                DXGI_ADAPTER_DESC1 d;
+                int dhr = a.M10_GetDesc1(out d);
+                string desc = (dhr >= 0 && d.Description != null) ? d.Description.Trim('\0') : "";
+                bool sw = dhr >= 0 && (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                VLog("adapter", string.Format(CultureInfo.InvariantCulture,
+                    "candidate[{0}] name={1} vendor=0x{2:X4} device=0x{3:X4} dedicated={4}MB shared={5}MB software={6}",
+                    i, desc, dhr >= 0 ? d.VendorId : 0, dhr >= 0 ? d.DeviceId : 0,
+                    dhr >= 0 ? (ulong)d.DedicatedVideoMemory / 1048576UL : 0,
+                    dhr >= 0 ? (ulong)d.SharedSystemMemory / 1048576UL : 0, sw));
+                if (!sw) {
+                    list[n] = Marshal.GetIUnknownForObject(a);
+                    names[n] = desc;
+                    n++;
+                }
+                try { Marshal.ReleaseComObject(a); } catch { }
+            }
+        } catch (Exception ex) {
+            VLog("adapter", "enumeration error: " + ex.GetType().Name + ": " + ex.Message);
+        } finally {
+            // f6 is a QI cast of the same RCW as f1; releasing f1 releases both.
+            if (f1 != null) { try { Marshal.ReleaseComObject(f1); } catch { } }
+        }
+        return n;
+    }
+
+    // Create the D3D11 device on a specific adapter (pAdapter != NULL requires
+    // D3D_DRIVER_TYPE_UNKNOWN). Returns the HRESULT; the immediate context is
+    // stored in d3dContext on success.
+    int CreateDeviceOnAdapter(IntPtr adapterPtr, int[] levels, out int fl)
+    {
+        fl = 0;
+        IntPtr ctx = IntPtr.Zero;
+        int hr = D3D11CreateDevice(adapterPtr, 0 /*UNKNOWN*/, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
+            out d3dDevice, out fl, out ctx);
+        if (hr >= 0) d3dContext = ctx;
+        else if (ctx != IntPtr.Zero) { try { Marshal.Release(ctx); } catch { } }
+        return hr;
+    }
+
+    // Choose the adapter for the requested preference. Returns the adapter
+    // IUnknown pointer (0 = let the system pick the default adapter) and the
+    // plain array index it came from. On "discrete"/"integrated" the wanted
+    // class is picked when present; otherwise falls back to the default.
+    IntPtr PickAdapter(out int pickedIndex, out string pickedName)
+    {
+        pickedIndex = -1;
+        pickedName = "";
+        if (!explicitAdapter) return IntPtr.Zero;
+
+        int pref = adapterMode == "discrete" ? DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE : DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+        IntPtr[] list = new IntPtr[16];
+        string[] names = new string[16];
+        int n = EnumerateHardwareAdapters(pref, list, names, 16);
+        if (n <= 0) {
+            LogAlways("adapter", "no hardware adapter enumerated (" + adapterMode + "); falling back to system default");
+            explicitAdapter = false;
+            return IntPtr.Zero;
+        }
+        if (n == 1) {
+            LogAlways("adapter", "only one hardware adapter (" + names[0] + "); " + adapterMode + " request is a no-op");
+        }
+        pickedIndex = 0;
+        pickedName = names[0];
+        IntPtr result = list[0];
+        for (int i = 1; i < n; i++) {
+            if (list[i] != IntPtr.Zero) { try { Marshal.Release(list[i]); } catch { } }
+        }
+        LogAlways("adapter", "mode=" + adapterMode + " -> picked " + pickedName);
+        return result;
+    }
+
+    // A step after device creation failed on the requested adapter: retry the
+    // whole init once with the system default adapter (auto). Never recurses
+    // more than once because explicitAdapter is cleared first.
+    bool FallbackOrFail(string step, int hr)
+    {
+        if (driverUsed == "HARDWARE" && explicitAdapter && !autoFallbackTried) {
+            LogAlways("adapter", step + " failed on " + adapterName + " hr=" + Hex(hr) + "; falling back to system default adapter");
+            autoFallbackTried = true;
+            explicitAdapter = false;
+            CleanupGpu();
+            adapterName = "";
+            return InitGpuCore();
+        }
+        LogAlways("init", "FAIL " + step + " hr=" + Hex(hr));
+        return false;
+    }
+
     bool InitGpuCore()
     {
-        int hr;
-        VLog("init", "D3D11CreateDevice (HARDWARE, BGRA_SUPPORT, FL 11.0/10.1/10.0) ...");
+        int hr = -1;
         int[] levels = new int[] { 0xb000, 0xa100, 0xa000 };
         int fl = 0;
-        hr = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
-            out d3dDevice, out fl, out d3dContext);
-        string driver = "HARDWARE";
-        if (hr < 0) {
-            LogAlways("init", "D3D11 HARDWARE failed hr=" + Hex(hr) + ", trying WARP");
-            hr = D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
+        IntPtr chosen = IntPtr.Zero;
+        int pickedIndex = -1;
+        string pickedName = "";
+        explicitAdapter = adapterMode != "auto" && !autoFallbackTried;
+        try {
+            chosen = PickAdapter(out pickedIndex, out pickedName);
+        } catch (Exception ex) {
+            LogAlways("adapter", "PickAdapter threw " + ex.GetType().Name + ": " + ex.Message + "; using system default");
+            explicitAdapter = false;
+            chosen = IntPtr.Zero;
+        }
+
+        if (chosen != IntPtr.Zero) {
+            VLog("init", "D3D11CreateDevice (explicit adapter: " + pickedName + ", DRIVER_TYPE_UNKNOWN, BGRA_SUPPORT, FL 11.0/10.1/10.0) ...");
+            hr = CreateDeviceOnAdapter(chosen, levels, out fl);
+            try { Marshal.Release(chosen); } catch { }
+            chosen = IntPtr.Zero;
+            // Self-test hook (probe only): force the explicit-adapter path to
+            // fail so the fallback-to-auto branch can be exercised without
+            // real driver trouble.
+            if (hr >= 0 && Environment.GetEnvironmentVariable("DANMAKU_GPU_SELFTEST_ADAPTERFAIL") == "1") {
+                LogAlways("adapter", "self-test hook DANMAKU_GPU_SELFTEST_ADAPTERFAIL=1: treating explicit adapter " + pickedName + " as failed");
+                CleanupGpu();
+                hr = unchecked((int)0x8007000E);   // E_OUTOFMEMORY, any failure HRESULT
+            }
+            if (hr < 0) {
+                LogAlways("adapter", "explicit adapter " + pickedName + " failed hr=" + Hex(hr) + "; falling back to system default");
+                explicitAdapter = false;
+                adapterName = "";
+                pickedName = "";
+            } else {
+                adapterName = pickedName;
+                driverUsed = "HARDWARE";
+            }
+        }
+        if (adapterName == "") {
+            VLog("init", "D3D11CreateDevice (HARDWARE, BGRA_SUPPORT, FL 11.0/10.1/10.0) ...");
+            hr = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
                 out d3dDevice, out fl, out d3dContext);
-            driver = "WARP";
+            driverUsed = "HARDWARE";
+            if (hr < 0) {
+                LogAlways("init", "D3D11 HARDWARE failed hr=" + Hex(hr) + ", trying WARP");
+                hr = D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, levels, (uint)levels.Length, 7,
+                    out d3dDevice, out fl, out d3dContext);
+                driverUsed = "WARP";
+                adapterName = "Microsoft Basic Render Driver (WARP)";
+            }
         }
         if (hr < 0 || d3dDevice == null) { LogAlways("init", "FAIL D3D11CreateDevice hr=" + Hex(hr)); return false; }
-        VLog("init", "D3D11CreateDevice OK driver=" + driver + " featureLevel=0x" + fl.ToString("X4"));
+        VLog("init", "D3D11CreateDevice OK driver=" + driverUsed + " featureLevel=0x" + fl.ToString("X4"));
 
         dxgiDevice = (IDXGIDevice)d3dDevice;
         hr = dxgiDevice.M07_GetAdapter(out adapter);
         if (hr < 0 || adapter == null) { LogAlways("init", "FAIL IDXGIDevice.GetAdapter hr=" + Hex(hr)); return false; }
         try {
             DXGI_ADAPTER_DESC desc;
-            if (adapter.M08_GetDesc(out desc) >= 0 && desc.Description != null)
-                VLog("init", "adapter=" + desc.Description.Trim('\0') + " vendor=0x" + desc.VendorId.ToString("X4") + " device=0x" + desc.DeviceId.ToString("X4"));
+            if (adapter.M08_GetDesc(out desc) >= 0 && desc.Description != null) {
+                if (driverUsed != "WARP") adapterName = desc.Description.Trim('\0');
+                VLog("init", "adapter=" + desc.Description.Trim('\0') + " vendor=0x" + desc.VendorId.ToString("X4") + " device=0x" + desc.DeviceId.ToString("X4") +
+                    " mode=" + adapterMode + " explicit=" + explicitAdapter + " requestedIndex=" + pickedIndex);
+            }
         } catch (Exception ex) { VLog("init", "adapter desc skipped: " + ex.Message); }
+        if (adapterName == "") adapterName = "default adapter";
 
         Guid iidFactory2 = IID_IDXGIFactory2;
         hr = adapter.M06_GetParent(ref iidFactory2, out factory2);
-        if (hr < 0 || factory2 == null) { LogAlways("init", "FAIL IDXGIAdapter.GetParent(Factory2) hr=" + Hex(hr)); return false; }
+        if (hr < 0 || factory2 == null) return FallbackOrFail("IDXGIAdapter.GetParent(Factory2)", hr);
 
         DXGI_SWAP_CHAIN_DESC1 sd = new DXGI_SWAP_CHAIN_DESC1();
         sd.Width = (uint)winW; sd.Height = (uint)winH;
@@ -897,19 +1165,19 @@ public class GpuOverlay
         sd.AlphaMode = 1;          // DXGI_ALPHA_MODE_PREMULTIPLIED
         sd.Flags = 0;
         hr = factory2.M24_CreateSwapChainForComposition(d3dDevice, ref sd, IntPtr.Zero, out swapChain);
-        if (hr < 0 || swapChain == null) { LogAlways("init", "FAIL CreateSwapChainForComposition hr=" + Hex(hr)); return false; }
+        if (hr < 0 || swapChain == null) return FallbackOrFail("CreateSwapChainForComposition", hr);
         VLog("init", "swapchain OK (B8G8R8A8_UNORM, PREMULTIPLIED, FLIP_SEQUENTIAL, buffers=2) " + winW + "x" + winH);
 
         Guid iidSurface = IID_IDXGISurface;
         hr = swapChain.M09_GetBuffer(0, ref iidSurface, out backbufferSurface);
-        if (hr < 0 || backbufferSurface == IntPtr.Zero) { LogAlways("init", "FAIL IDXGISwapChain.GetBuffer hr=" + Hex(hr)); return false; }
+        if (hr < 0 || backbufferSurface == IntPtr.Zero) return FallbackOrFail("IDXGISwapChain.GetBuffer", hr);
 
         int opt = 0;
         Guid iidFactory1 = IID_ID2D1Factory1;
         hr = D2D1CreateFactory(0, ref iidFactory1, ref opt, out d2dFactory);
         if (hr < 0 || d2dFactory == null) { LogAlways("init", "FAIL D2D1CreateFactory(Factory1) hr=" + Hex(hr)); return false; }
         hr = d2dFactory.M17_CreateDevice(dxgiDevice, out d2dDevice);
-        if (hr < 0 || d2dDevice == null) { LogAlways("init", "FAIL ID2D1Factory1.CreateDevice hr=" + Hex(hr)); return false; }
+        if (hr < 0 || d2dDevice == null) return FallbackOrFail("ID2D1Factory1.CreateDevice", hr);
         hr = d2dDevice.M04_CreateDeviceContext(0, out d2dCtx);
         if (hr < 0 || d2dCtx == null) { LogAlways("init", "FAIL ID2D1Device.CreateDeviceContext hr=" + Hex(hr)); return false; }
         VLog("init", "D2D factory/device/context OK");
@@ -921,16 +1189,16 @@ public class GpuOverlay
         bp.bitmapOptions = 3;           // TARGET | CANNOT_DRAW: composition backbuffer has no SRV bind flag
         bp.colorContext = IntPtr.Zero;
         hr = d2dCtx.M62_CreateBitmapFromDxgiSurface(backbufferSurface, ref bp, out d2dTarget);
-        if (hr < 0 || d2dTarget == null) { LogAlways("init", "FAIL CreateBitmapFromDxgiSurface hr=" + Hex(hr)); return false; }
+        if (hr < 0 || d2dTarget == null) return FallbackOrFail("CreateBitmapFromDxgiSurface", hr);
         d2dCtx.M74_SetTarget(d2dTarget);
         d2dCtx.M51_SetDpi(96f, 96f);
         VLog("init", "D2D bitmap target OK (from swapchain backbuffer)");
 
         Guid iidDComp = IID_IDCompositionDevice;
         hr = DCompositionCreateDevice(dxgiDevice, ref iidDComp, out dcomp);
-        if (hr < 0 || dcomp == null) { LogAlways("init", "FAIL DCompositionCreateDevice hr=" + Hex(hr)); return false; }
+        if (hr < 0 || dcomp == null) return FallbackOrFail("DCompositionCreateDevice", hr);
         hr = dcomp.M06_CreateTargetForHwnd(hwnd, 1, out dcompTarget);
-        if (hr < 0 || dcompTarget == null) { LogAlways("init", "FAIL IDCompositionDevice.CreateTargetForHwnd hr=" + Hex(hr)); return false; }
+        if (hr < 0 || dcompTarget == null) return FallbackOrFail("IDCompositionDevice.CreateTargetForHwnd", hr);
         hr = dcomp.M07_CreateVisual(out dcompVisual);
         if (hr < 0 || dcompVisual == null) { LogAlways("init", "FAIL IDCompositionDevice.CreateVisual hr=" + Hex(hr)); return false; }
         hr = dcompVisual.M15_SetContent(swapChain);
@@ -965,14 +1233,14 @@ public class GpuOverlay
         }
 
         hr = dcompTarget.M03_SetRoot(dcompVisual);
-        if (hr < 0) { LogAlways("init", "FAIL IDCompositionTarget.SetRoot hr=" + Hex(hr)); return false; }
+        if (hr < 0) return FallbackOrFail("IDCompositionTarget.SetRoot", hr);
         hr = dcomp.M03_Commit();
-        if (hr < 0) { LogAlways("init", "FAIL IDCompositionDevice.Commit hr=" + Hex(hr)); return false; }
+        if (hr < 0) return FallbackOrFail("IDCompositionDevice.Commit", hr);
         VLog("init", "DirectComposition OK (device/target/visual(root, content=swapchain), committed)");
 
         ResolveClockWait();
-        LogAlways("init", "GPU init complete (driver=" + driver + " pacing=" + PacingMode() +
-            " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
+        LogAlways("init", "GPU init complete (driver=" + driverUsed + " adapter=" + adapterName + " mode=" + EffectiveAdapterMode() + " requested=" + adapterMode +
+            " paced=" + PacingMode() + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
         return true;
     }
 
@@ -1618,9 +1886,10 @@ public class GpuOverlay
             double fps = pacedFrames * 1000.0 / elapsed;
             string opStr = opacity.ToString("0.00", CultureInfo.InvariantCulture);
             string json = string.Format(CultureInfo.InvariantCulture,
-                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"gpu\",\"opacity\":{9},\"at\":{8},\"dropFull\":{10},\"queuePolicy\":\"{11}\"}}",
+                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"gpu\",\"opacity\":{9},\"at\":{8},\"dropFull\":{10},\"queuePolicy\":\"{11}\",\"adapter\":\"{12}\",\"adapterMode\":\"{13}\"}}",
                 items.Count, queued, laneCount, lanes.Count, dropQueue, dropOld,
-                fps, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr, dropFull, queuePolicy);
+                fps, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr, dropFull, queuePolicy,
+                JsonEsc(adapterName), EffectiveAdapterMode());
             File.WriteAllText(statsPath, json, new UTF8Encoding(false));
             statsWindowStartMs = nowMs;
             pacedFrames = 0;
@@ -1629,6 +1898,20 @@ public class GpuOverlay
                     "fps={0:N1}  onscreen={1}  lanes={2}/{3}  queued={4}", fps, items.Count, lanes.Count, laneCount, queued));
             }
         } catch { }
+    }
+
+    // Mode actually in effect: the requested preference only when the device
+    // really runs on the explicitly picked adapter; "auto" after any fallback
+    // (no hardware adapter, device creation failed, init step failed).
+    string EffectiveAdapterMode()
+    {
+        return (explicitAdapter && driverUsed == "HARDWARE") ? adapterMode : "auto";
+    }
+
+    static string JsonEsc(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
     }
 
     // =============== cleanup (render thread) ===============

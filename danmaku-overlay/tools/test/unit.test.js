@@ -146,6 +146,25 @@ test('config: overlay queuePolicy 默认排队、只认 queue/drop', () => {
   fs.rmSync(f, { force: true });
 });
 
+test('config: overlay gpuAdapter 默认 auto、只认 auto/discrete/integrated', () => {
+  const f = cfg.CFG_FILE;
+  try { fs.rmSync(f, { force: true }); } catch {}
+  assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'auto');
+  assert.deepEqual(cfg.ADAPTERS, ['auto', 'discrete', 'integrated']);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ renderer: 'gpu', gpuAdapter: 'discrete' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'discrete');
+  assert.equal(cfg.loadOverlayCfg().renderer, 'gpu');
+  fs.writeFileSync(f, JSON.stringify({ gpuAdapter: 'integrated' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'integrated');
+  fs.writeFileSync(f, JSON.stringify({ gpuAdapter: 'bogus' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'auto');
+  // 旧配置文件没有 gpuAdapter 字段时保持 auto，不破坏既有行为
+  fs.writeFileSync(f, JSON.stringify({ renderer: 'gpu' }), 'utf8');
+  assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'auto');
+  fs.rmSync(f, { force: true });
+});
+
 test('rooms: parseInput 只认房间号与抖音链接', () => {
   assert.deepEqual(rooms.parseInput('123456'), { room: '123456', url: 'https://live.douyin.com/123456' });
   assert.deepEqual(rooms.parseInput('https://live.douyin.com/504448096643'), { room: '504448096643', url: 'https://live.douyin.com/504448096643' });

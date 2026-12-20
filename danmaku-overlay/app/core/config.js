@@ -127,8 +127,12 @@ const QUEUE_POLICIES = ['queue', 'drop'];
 // 启动参数，改了要重启弹幕窗；默认 dib，GPU 初始化失败时弹幕窗自动回退 DIB
 const RENDERERS = ['dib', 'gpu'];
 
+// GPU 选卡（仅 renderer=gpu 生效）：auto 系统默认 / discrete 独显 / integrated 核显。
+// 启动参数，改了要重启弹幕窗；显式选卡失败时 GPU 引擎自动回退 auto，再失败 WARP，再失败退出码 10 回退 DIB
+const ADAPTERS = ['auto', 'discrete', 'integrated'];
+
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', renderer: 'dib' };
+  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', renderer: 'dib', gpuAdapter: 'auto' };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
@@ -138,6 +142,7 @@ function loadOverlayCfg() {
     if (speed !== null) cfg.speed = speed;
     if (QUEUE_POLICIES.includes(saved.queuePolicy)) cfg.queuePolicy = saved.queuePolicy;
     if (RENDERERS.includes(saved.renderer)) cfg.renderer = saved.renderer;
+    if (ADAPTERS.includes(saved.gpuAdapter)) cfg.gpuAdapter = saved.gpuAdapter;
   } catch {}
   return cfg;
 }
@@ -404,7 +409,7 @@ module.exports = {
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
-  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, RENDERERS,
+  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, RENDERERS, ADAPTERS,
   COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   PAGE_CLEAN_PRESETS, PAGE_CLEAN_DEFAULT, PAGE_CLEAN_STYLE_ID, parsePageCleanPreset, pageCleanPreset, pageCleanCss, cleanExpr, loadPageCleanCfg,
   SOURCES, SOURCE_NAMES, loadSourceCfg, loadDramaCfg,
