@@ -177,32 +177,57 @@ using System.Threading;
 
 public static class GpuProbeCtl
 {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
 
-    public static IntPtr FindOverlay()
+    // The probe runs GpuOverlay.Run in-process, so its overlay window belongs
+    // to THIS process. Matching by title alone (FindWindowW) can hit the
+    // production overlay of another process and close it (watchdog) - always
+    // scope overlay lookups to the current PID.
+    static IntPtr FindOwnOverlay()
     {
-        return FindWindowW("DanmakuGpuOverlay", "danmaku-gpu");
+        uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == self) {
+                StringBuilder sb = new StringBuilder(64);
+                GetWindowTextW(h, sb, 64);
+                if (sb.ToString() == "danmaku-gpu") { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
-    // After timeoutMs post WM_CLOSE to the overlay window; if it is still alive
-    // after graceMs more, terminate this probe process so it can never hang.
+    public static IntPtr FindOverlay()
+    {
+        return FindOwnOverlay();
+    }
+
+    // After timeoutMs post WM_CLOSE to this process' overlay window; if it is
+    // still alive after graceMs more, terminate this probe process so it can
+    // never hang (never touches overlay windows of other processes).
     public static void Watchdog(int timeoutMs, int graceMs)
     {
         Thread t = new Thread(delegate() {
             try {
                 Thread.Sleep(Math.Max(1, timeoutMs));
-                IntPtr h = FindWindowW("DanmakuGpuOverlay", "danmaku-gpu");
+                IntPtr h = FindOwnOverlay();
                 if (h != IntPtr.Zero) {
+                    Console.WriteLine("[probe-wd] posting WM_CLOSE to own overlay window hwnd=0x" + h.ToInt64().ToString("X") + " at +" + timeoutMs + "ms");
                     PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
-                    Console.WriteLine("[probe-wd] posted WM_CLOSE to overlay window at +" + timeoutMs + "ms");
                 } else {
-                    Console.WriteLine("[probe-wd] overlay window not found at +" + timeoutMs + "ms (already closed)");
+                    Console.WriteLine("[probe-wd] own overlay window not found at +" + timeoutMs + "ms (already closed)");
                 }
                 Thread.Sleep(Math.Max(1, graceMs));
-                if (FindWindowW("DanmakuGpuOverlay", "danmaku-gpu") != IntPtr.Zero) {
-                    Console.WriteLine("[probe-wd] overlay window still alive after grace; forcing process exit 97");
+                if (FindOwnOverlay() != IntPtr.Zero) {
+                    Console.WriteLine("[probe-wd] own overlay window still alive after grace; forcing process exit 97");
                     Console.Out.Flush();
                     Environment.Exit(97);
                 }
@@ -258,12 +283,12 @@ public static class GpuProbeCtl
         Thread t = new Thread(delegate() {
             try {
                 Thread.Sleep(Math.Max(1, delayMs));
-                IntPtr h = FindWindowW("DanmakuGpuOverlay", "danmaku-gpu");
+                IntPtr h = FindOwnOverlay();
                 if (h != IntPtr.Zero) {
                     PostMessageW(h, 0x0312, new IntPtr(1), IntPtr.Zero);
-                    Console.WriteLine("[probe-ctl] posted WM_HOTKEY(id=1) to overlay window at +" + delayMs + "ms");
+                    Console.WriteLine("[probe-ctl] posted WM_HOTKEY(id=1) to own overlay window at +" + delayMs + "ms");
                 } else {
-                    Console.WriteLine("[probe-ctl] WM_HOTKEY: overlay window not found at +" + delayMs + "ms");
+                    Console.WriteLine("[probe-ctl] WM_HOTKEY: own overlay window not found at +" + delayMs + "ms");
                 }
             } catch (Exception ex) {
                 Console.WriteLine("[probe-ctl] WM_HOTKEY post failed: " + ex.GetType().Name + ": " + ex.Message);
@@ -311,7 +336,7 @@ try {
 $hitScriptPath = Join-Path $rtFull 'hitprobe.ps1'
 $hitOut = Join-Path $rtFull 'hitprobe-result.txt'
 $hitSrc = @'
-param([int]$TimeoutMs = 8000, [string]$OutFile = "")
+param([int]$TimeoutMs = 8000, [string]$OutFile = "", [int]$OwnerPid = 0)
 $ErrorActionPreference = 'Stop'
 $cs = @"
 using System;
@@ -324,18 +349,39 @@ using System.Threading;
 public static class HitProbe
 {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtrW(IntPtr h, int idx);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
 
-    public static void Run(int timeoutMs, string outFile)
+    // Only the overlay window owned by OwnerPid (the probe process): a title-only
+    // lookup could test/close the production overlay of another process.
+    static IntPtr FindOwnedOverlay(uint ownerPid)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == ownerPid) {
+                StringBuilder sb = new StringBuilder(64);
+                GetWindowTextW(h, sb, 64);
+                if (sb.ToString() == "danmaku-gpu") { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static void Run(int timeoutMs, string outFile, int ownerPid)
     {
         StringBuilder sb = new StringBuilder();
         Stopwatch sw = Stopwatch.StartNew();
         IntPtr h = IntPtr.Zero;
         while (sw.ElapsedMilliseconds < timeoutMs) {
-            h = FindWindowW("DanmakuGpuOverlay", "danmaku-gpu");
+            h = FindOwnedOverlay((uint)ownerPid);
             if (h != IntPtr.Zero) break;
             Thread.Sleep(100);
         }
@@ -344,7 +390,7 @@ public static class HitProbe
             File.WriteAllText(outFile, sb.ToString(), new UTF8Encoding(false));
             return;
         }
-        sb.AppendLine("found=1 pid=" + Process.GetCurrentProcess().Id);
+        sb.AppendLine("found=1 ownerPid=" + ownerPid + " hitprobePid=" + Process.GetCurrentProcess().Id);
         Thread.Sleep(1200);   // let the render thread present at least a few frames
         long ex = GetWindowLongPtrW(h, -20).ToInt64();
         sb.AppendLine("hwnd=0x" + h.ToInt64().ToString("X") + " exstyle=0x" + ex.ToString("X8") +
@@ -364,7 +410,7 @@ public static class HitProbe
 }
 "@
 Add-Type -TypeDefinition $cs
-[HitProbe]::Run($TimeoutMs, $OutFile)
+[HitProbe]::Run($TimeoutMs, $OutFile, $OwnerPid)
 '@
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [IO.File]::WriteAllText($hitScriptPath, $hitSrc, $utf8NoBom)
@@ -373,7 +419,7 @@ $hitProc = $null
 try {
   $hitPsi = New-Object System.Diagnostics.ProcessStartInfo
   $hitPsi.FileName = 'powershell.exe'
-  $hitPsi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $hitScriptPath + '" -TimeoutMs ' + [string]([Math]::Min([Math]::Max(1000, $Seconds * 1000), 8000)) + ' -OutFile "' + $hitOut + '"'
+  $hitPsi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $hitScriptPath + '" -TimeoutMs ' + [string]([Math]::Min([Math]::Max(1000, $Seconds * 1000), 8000)) + ' -OutFile "' + $hitOut + '" -OwnerPid ' + [string]$PID
   $hitPsi.UseShellExecute = $false
   $hitPsi.CreateNoWindow = $true
   $hitProc = [System.Diagnostics.Process]::Start($hitPsi)

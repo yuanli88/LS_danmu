@@ -1701,3 +1701,35 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - 隔离启动 `danmaku-dib.ps1 -Renderer gpu -Adapter discrete` → stats `adapter=NVIDIA...`、`adapterMode=discrete`；隔离控制中心实例 `POST /api/overlay/config` 保存/回显/非法值忽略、`POST /api/overlay/start` 后 stats 为 RTX 4060 + discrete。
   - `npm test` 13/13、`node tools/check-syntax.js` 24 文件通过。
 - **待人工验收**：控制中心实点「独显/核显/自动」切换后弹幕窗重启与新窗口实际显卡；独显渲染下弹幕观感/耗电/发热；Optimus 机型上 F11 全屏视频之上可见性。
+
+## 五十一、修复 GPU 弹幕卡顿、跳位置：Present 反压阻塞（2026-12-20）
+
+现象：GPU 渲染（尤其显式独显）下弹幕滚动卡顿、位置一跳一跳；真实直播速率（半屏 12 轨、约 40–50 条/秒）时 `overlay-stats.json` 的 `fps` 掉到 107–136。
+
+- **根因（实测定位）**：
+  - 2 缓冲 flip-model 组合交换链 + `Present(0, 0)`（无界提交、不等垂直同步）+ 另用 `DCompositionWaitForCompositorClock` 控节拍。DWM 取帧速度跟不上帧节拍时，`Present` 在 CPU 侧阻塞形成反压：独显（Optimus 跨适配器回传核显扫描）实测均值 1.7–3.1ms、最大 12–57ms（核显最大仅 6.4ms）。`RenderLoop` 的 `dt = now - lastTickMs` 把阻塞时间算进下一帧，`Move(dt)` 按真实 `dt` 积分，一次补走一大段位移 → 视觉“卡顿、跳位置”。
+  - 帧间隔 trace：旧版 avgGap 7.22ms、p50 6.07ms(164Hz)、p90 12.1ms、p99 18.25ms，>10ms 约 14%、>16ms 约 4%；244 个 >10ms 间隔中 234 个归因于 `DrawFrame`（Present），其余为 70ms 节拍里的文字图块生成/上传尖峰。
+- **对照实验（同载荷，仅统计实际呈现帧）**：
+  - base（旧）：avg 7.2ms，p90 12.1ms，>10ms 14.4%，>16ms 4.1%
+  - waitfirst（先等时钟再画）：12.4% / 3.1%（改善有限）
+  - sync1（Present(1) + 164Hz sleep 双同步）：>10ms 40.1%（更差）
+  - vsync（仅 `Present(1,0)`，2 缓冲）：avg 6.14ms，p90 8.54ms，>10ms 6.5%，>16ms 1.1%
+  - **vsync + 3 缓冲**：avg 6.06ms，p50 6.06，p90 6.42，p99 7.21，>10ms 0.2%，draw 最大 8.3ms
+  - vsync + 4 缓冲：与 3 缓冲相当（0.1%）；仅加缓冲但仍 `Present(0,0)`（buf3/buf4）只降到 12.0%/9.8%，不能根治
+  - 核显旧逻辑：>10ms 6.0%，1.4%
+- **修复（`app/GpuOverlay.cs`）**：
+  - 交换链 `BufferCount` 2 → 3（`SWAPCHAIN_BUFFERS` 常量，日志按实际值输出）。
+  - 活跃帧（屏上有弹幕，以及从有到无的清屏帧）改为 `Present(1, 0)`：由 DXGI/DWM 在垂直同步边界接管节奏，不再另等合成器时钟；`Present` 返回 `DXGI_STATUS_OCCLUDED` 时视为未被垂直同步节拍，该帧交给空闲等待。
+  - 空闲（无弹幕不重绘不 Present、子 0.5ms 循环、被遮挡帧）继续用 `DCompositionWaitForCompositorClock` 等待（不可用/连续 8 次失败/`DANMAKU_GPU_SELFTEST_PACE=timer` 回退 90fps 定时）。
+  - 统计口径：`pacedFrames/pacedTotal` = 活跃期每次成功呈现一帧计一次（呈现本身已对齐垂直同步），空闲期每个合成器/定时器节拍计一次；`fps` 仍为窗口内计数/实际经过时间×1000，空闲不归零，统计语义与文档契约一致。`PacingMode()` 日志改为 `present-vsync/idle-compositor-clock`（或 `idle-timer-90fps`）。
+  - 位置积分公式 `speed*dt/1000` 不变，但 `dt` 不再被 `Present` 阻塞拉长。
+- **探针加固（`tools/gpu-probe/run-gpu-probe.ps1`）**：
+  - 看门狗/热键注入/残留窗口检查/hitprobe 子进程原先按类名+标题全局 `FindWindowW("DanmakuGpuOverlay","danmaku-gpu")`，会命中并关闭**其它进程**（生产）的弹幕窗（本次排查中实际误杀过一次）。全部改为 `EnumWindows` + `GetWindowThreadProcessId` 限定本进程 PID 的窗口（hitprobe 通过 `-OwnerPid` 传入探针 PID）；看门狗只关自己的窗口。
+- **验证**：
+  - 探针 `-Demo -Stats -Adapter discrete` exit 0、`init: GPU init complete ... paced=present-vsync/idle-compositor-clock`、stats 15 字段、`renderer=gpu`、`CLICK-THROUGH: PASS`、看门狗 `posting WM_CLOSE to own overlay window`；`-ForceTimerPace` → `mode=present-vsync/idle-timer-90fps`、`CLICK-THROUGH: PASS`；`-SelfTestInitFail` exit 10；`-SelfTestAdapterFail` 回退 auto exit 0；`-SelfTestHotkeyMs` exit 0。
+  - 同条件 A/B（14s，真实文本 300 条/2 条每 40ms，独显，带 trace）：旧版两次 avgGap 7.22/7.12ms、p90 12.11/12.06、p99 18.25、>10ms 14.6/13.4%、>16ms 3.8/3.3%；新版两次 avgGap 6.09/6.06ms、p50 6.06、p90 6.87/6.37、p99 13.61/7.11、>10ms 3.7/0.1%、>16ms 0.3/0.0%、Present 最大 31.3/8.0ms（受系统 CPU 负载影响仍偶有尖峰）。
+  - 修复后分项计时（独显，真实负载）：`Present` 成为稳定 ~5.9ms 的垂直同步等待（p50 draw 5.96ms），不再出现旧版 12ms 倍数空洞；`EndDraw` 最大 ~0.5ms、`Commit` ~0.02ms；残余偶发长帧来自 `Tick` 里 70ms 一次的 `MakeTile` 生成 + 上传（admitMax 偶发 10–15ms，tileMax 偶发 8–13ms）。
+  - 核显 / auto 同负载复测：pacedFps 约 163–167、exit 0、无异常。
+  - 隔离 `danmaku-dib.ps1 -Renderer gpu -Adapter discrete -Feed <隔离目录> -Stats` 跑通：`renderer=gpu`、`adapter=NVIDIA GeForce RTX 4060 Laptop GPU`、`adapterMode=discrete`、空闲期 fps 约 165 不归零、presentedTotal 停在 1（空闲不 Present）。
+  - `npm test` 13/13、`node tools/check-syntax.js` 24 文件通过。
+- **后续可选优化（未做）**：将 `MakeTile`/位图上传移出 70ms `AdmitAll` 节拍（预渲染线程或对象池复用上传），消除残余的偶发 10–15ms `Tick` 尖峰；本轮只修帧节奏主因。

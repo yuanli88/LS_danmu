@@ -1,11 +1,12 @@
 # TODO：弹幕窗 GPU 渲染（D3D11 + D2D + DirectComposition）
 
 - 状态：**P1/P2/P3 已实现（2026-12-20），待真机人工验收**（透明穿透实鼠标、F11 全屏、小黄鸭窗口捕获、125%/150% DPI、设备丢失重建未实测）
+- 2026-12-20 修复卡顿/跳位置：旧版 2 缓冲 + `Present(0,0)` + 合成器时钟等待在真实速率下 Present 反压阻塞（独显最大 12–57ms）拉长帧间隔，位置按 `dt` 积分一次跳大段。改为 3 缓冲 + 活跃帧 `Present(1,0)`（DXGI/DWM 垂直同步节拍），空闲才用合成器时钟等待；`fps` 统计改为活跃期按呈现帧、空闲期按节拍计数。帧间隔 >10ms 从约 14% 降到 0.1–3.7%、>16ms 从约 4% 降到 0–0.3%。探针看门狗/hitprobe 改为限定本进程 PID 的窗口，避免误杀生产弹幕窗。见 CHANGELOG 第五十一节
 - 2026-12-20 修复：窗口补 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(0,255,LWA_ALPHA)` 才能跨进程穿透（原 `WS_EX_TRANSPARENT` 单独无效）；探针新增独立进程 `WindowFromPoint` 命中测试（`CLICK-THROUGH: PASS/FAIL`），见 CHANGELOG 第四十九节
 - 2026-12-20 选卡：`-Adapter auto|discrete|integrated`（DXGI `IDXGIFactory6::EnumAdapterByGpuPreference` 显式选卡 + 失败回退 `auto`→WARP→exit 10）；`overlay-config.json` 新增 `gpuAdapter`，控制中心「显示」卡加「显卡」分段；stats 新增 `adapter`/`adapterMode`，见 CHANGELOG 第五十节
 - 日期：2026-12-20
 - 实现进展：
-  - `app/GpuOverlay.cs`（1643 行）：D3D11 + Direct2D + DirectComposition 完整引擎；文字图块仍由 GDI+ 生成一次后上传 GPU（未用 DirectWrite，避免重写字体度量），每帧合成/提交走 GPU；帧节奏跟随合成器时钟（本机 164Hz，实测约 161–165fps；不可用或失败回退 90fps 定时）；空闲不重绘/不 Present，出屏时清屏一次；`overlay-stats.json` 带 `renderer:"gpu"`；初始化失败退出码 10。
+  - `app/GpuOverlay.cs`（1643 行）：D3D11 + Direct2D + DirectComposition 完整引擎；文字图块仍由 GDI+ 生成一次后上传 GPU（未用 DirectWrite，避免重写字体度量），每帧合成/提交走 GPU；帧节奏跟随显示器刷新（活跃帧 3 缓冲 `Present(1,0)` 垂直同步，本机 164Hz 实测约 161–165fps；空闲用合成器时钟，不可用或失败回退 90fps 定时）；空闲不重绘/不 Present，出屏时清屏一次；`overlay-stats.json` 带 `renderer:"gpu"`；初始化失败退出码 10。
   - `app/danmaku-dib.ps1` 加 `-Renderer dib|gpu`（默认 dib）；GPU 退出码 10 时打印回退并改跑 DIB。
   - `app/core/config.js` `renderer`（默认 `dib`）、`app/core/overlay.js` 透传 `-Renderer`、`app/ui/api.js` 切换重启、`app/control.html`「显示」卡新增 DIB/GPU 分段。
   - 验证：主 agent 复验探针 Demo+Stats 6s → exit 0、pacedFps 约 161–165、13 字段齐全、`renderer=gpu`；`danmaku-dib.ps1 -Renderer gpu` 隔离启动成功；`DANMAKU_GPU_SELFTEST_INITFAIL=1` 触发回退 DIB 正常；`npm test` 12/12、`node tools/check-syntax.js` 24 文件通过。
@@ -86,8 +87,8 @@
 
 已确认决策（用户，2026-12-20）：
 1. **DIB 与 GPU 可切换**：`overlay-config.json` 的 `renderer`，控制中心「显示 → 渲染」分段切换（默认 `dib`，切换重启弹幕窗；GPU 初始化失败自动回退 DIB）。
-2. **帧率跟随显示器刷新**：用 `DCompositionWaitForCompositorClock` 合成器节拍（不可用/失败回退 90fps 定时），位置按经过时间推导。
-3. **空闲不重绘/不 Present**（从有到无时清屏 Present 一次），统计 `fps` 报合成器节拍频率、不归零。
+2. **帧率跟随显示器刷新**（2026-12-20 修订，见 CHANGELOG 第五十一节）：活跃帧用 3 缓冲 flip-model 交换链 `Present(1,0)` 随 DWM 垂直同步节拍；空闲用 `DCompositionWaitForCompositorClock` 合成器节拍（不可用/失败回退 90fps 定时）；位置按经过时间推导。
+3. **空闲不重绘/不 Present**（从有到无时清屏 Present 一次），统计 `fps` 活跃期按呈现帧、空闲期按合成器/定时器节拍频率计，不归零。
 4. 本期只做等价迁移，不做彩色/顶部固定弹幕。
 
 待人工验收：真实鼠标点击穿透、F11 全屏视频之上、小黄鸭窗口捕获不含弹幕窗、125%/150% DPI、设备丢失/长时间稳定性；另外 `README.md`、`docs/CHANGELOG.md` 已同步，`docs/NOTES-gpu-parity.md` 为 P2 行为对照笔记。

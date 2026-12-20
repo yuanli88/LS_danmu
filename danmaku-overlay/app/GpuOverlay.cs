@@ -23,18 +23,26 @@
 //     visual with QuantizedAlpha(opacity) = (byte)(opacity*255)/255; if the
 //     effect group cannot be used it degrades to DrawBitmap(opacity=alpha).
 //
-// GPU-specific decisions (user-approved):
-//   - Frame pacing follows the compositor clock: DCompositionWaitForCompositorClock
-//     (dcomp.dll, Win11 22000+) with a 100ms timeout. If the export is missing,
-//     the call throws, or 8 consecutive waits fail/time out, pacing falls back
-//     to a 90fps timer wait (round(1000/90 - used) ms).
+// GPU-specific decisions (user-approved; pacing revised 2026-12-20, CHANGELOG 51):
+//   - Active frames (bubbles on screen, plus the one clear frame when they
+//     leave) are paced by Present(1, 0) on a 3-buffer flip-model composition
+//     swapchain: DXGI blocks until the compositor takes the frame on a vblank
+//     boundary, so the loop advances one display refresh per frame. The old
+//     Present(0, 0) on 2 buffers plus a separate compositor-clock wait blocked
+//     inside Present for 12-57ms (present-queue back-pressure), stretching
+//     frame gaps to 12/18/24ms and making Move(dt) jump.
 //   - Idle: when no bubble is on screen and the previous frame was already
 //     cleared, the loop neither redraws nor Presents. When the screen goes from
-//     non-empty to empty one clear+Present+Commit is issued. Message loop,
+//     non-empty to empty one clear+Present+Commit is issued. While idle the
+//     loop waits for the next compositor clock tick: DCompositionWaitForCompositorClock
+//     (dcomp.dll, Win11 22000+) with a 100ms timeout. If the export is missing,
+//     the call throws, or 8 consecutive waits fail/time out, idle pacing falls
+//     back to a 90fps timer wait (round(1000/90 - used) ms). Message loop,
 //     hotkey, config polling, feed polling and stats keep running.
-//   - stats "fps" = paced compositor/timer ticks per real elapsed ms * 1000
-//     (tick frequency), so it tracks the refresh cadence and never drops to 0
-//     while idle. The paced counter is reset only after a successful stats write.
+//   - stats "fps" = render cadence counter per real elapsed ms * 1000: one count
+//     per presented frame while active, one per idle compositor/timer tick
+//     while idle, so it tracks the refresh cadence and never drops to 0 while
+//     idle. The counter is reset only after a successful stats write.
 //   - Positions integrate speed*dt/1000 with dt = real elapsed ms since the
 //     previous tick, independent of the pacing frequency.
 //
@@ -547,6 +555,8 @@ public class GpuOverlay
     const int D2DERR_RECREATE_TARGET = unchecked((int)0x8899000C);
     const int DXGI_ERROR_DEVICE_REMOVED = unchecked((int)0x887A0005);
     const int DXGI_ERROR_DEVICE_RESET = unchecked((int)0x887A0006);
+    const int DXGI_STATUS_OCCLUDED = unchecked((int)0x087A0001);
+    const uint SWAPCHAIN_BUFFERS = 3;   // flip-model Present(1,0) needs >2 to stay free of queue back-pressure
 
     const int HALF_LANES = 12;       // half region target lane count, same as DibOverlay
     const int Pad = 8;               // shadow blur margin inside a tile, same as DibOverlay
@@ -600,6 +610,9 @@ public class GpuOverlay
     int tileFailLogs;
 
     // pacing / stats counters (render thread only)
+    // pacedFrames / pacedTotal count render cadence ticks: one per presented
+    // frame while active (Present(1,0) already aligned the frame to vblank),
+    // one per idle compositor/timer tick while nothing is on screen.
     long pacedFrames, pacedTotal;
     double statsWindowStartMs, logWindowStartMs, lastFramePeriodMs;
     double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs, lastCfgMs;
@@ -607,13 +620,14 @@ public class GpuOverlay
     // ---------------- text tiles ----------------
     Font font;
 
-    // ---------------- compositor clock pacing ----------------
+    // ---------------- idle pacing (compositor clock) ----------------
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     delegate uint WaitForCompositorClockProc(uint count, IntPtr handles, uint timeoutMs);
     WaitForCompositorClockProc clockWait;
     bool clockModeOk;
     int clockFailStreak;
     long clockFailTotal;
+    bool lastFrameVsyncPaced;        // true when the last successful Present blocked on vblank (not occluded)
 
     // ---------------- GPU objects (created and released on the render thread) ----------------
     ID3D11Device d3dDevice;
@@ -1159,14 +1173,14 @@ public class GpuOverlay
         sd.Stereo = 0;
         sd.SampleDescCount = 1; sd.SampleDescQuality = 0;
         sd.BufferUsage = 0x20;     // DXGI_USAGE_RENDER_TARGET_OUTPUT
-        sd.BufferCount = 2;
+        sd.BufferCount = SWAPCHAIN_BUFFERS;
         sd.Scaling = 0;            // DXGI_SCALING_STRETCH
         sd.SwapEffect = 3;         // DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
         sd.AlphaMode = 1;          // DXGI_ALPHA_MODE_PREMULTIPLIED
         sd.Flags = 0;
         hr = factory2.M24_CreateSwapChainForComposition(d3dDevice, ref sd, IntPtr.Zero, out swapChain);
         if (hr < 0 || swapChain == null) return FallbackOrFail("CreateSwapChainForComposition", hr);
-        VLog("init", "swapchain OK (B8G8R8A8_UNORM, PREMULTIPLIED, FLIP_SEQUENTIAL, buffers=2) " + winW + "x" + winH);
+        VLog("init", "swapchain OK (B8G8R8A8_UNORM, PREMULTIPLIED, FLIP_SEQUENTIAL, buffers=" + SWAPCHAIN_BUFFERS + ") " + winW + "x" + winH);
 
         Guid iidSurface = IID_IDXGISurface;
         hr = swapChain.M09_GetBuffer(0, ref iidSurface, out backbufferSurface);
@@ -1244,13 +1258,16 @@ public class GpuOverlay
         return true;
     }
 
+    // Active frames: Present(1, 0) vblank wait on the swapchain. Idle frames:
+    // compositor clock wait (or the 90fps timer fallback when unavailable).
     string PacingMode()
     {
-        return (clockModeOk && clockWait != null) ? "compositor-clock" : "timer-90fps";
+        return "present-vsync/idle-" + ((clockModeOk && clockWait != null) ? "compositor-clock" : "timer-90fps");
     }
 
     // Resolve DCompositionWaitForCompositorClock (dcomp.dll, Windows 11 22000+).
-    // Missing export -> stay in 90fps timer fallback mode.
+    // Used for idle pacing only: active frames are paced by Present(1, 0).
+    // Missing export -> idle falls back to the 90fps timer wait.
     void ResolveClockWait()
     {
         clockModeOk = false;
@@ -1259,28 +1276,28 @@ public class GpuOverlay
         clockFailTotal = 0;
         // Self-test hook (probe only): exercise the 90fps timer fallback path.
         if (Environment.GetEnvironmentVariable("DANMAKU_GPU_SELFTEST_PACE") == "timer") {
-            VLog("pace", "self-test hook DANMAKU_GPU_SELFTEST_PACE=timer: using 90fps timer pacing");
+            VLog("pace", "self-test hook DANMAKU_GPU_SELFTEST_PACE=timer: idle pacing uses 90fps timer");
             return;
         }
         try {
             IntPtr mod = GetModuleHandle("dcomp.dll");
             if (mod == IntPtr.Zero) mod = LoadLibrary("dcomp.dll");
             if (mod == IntPtr.Zero) {
-                VLog("pace", "dcomp.dll module handle unavailable; falling back to 90fps timer pacing");
+                VLog("pace", "dcomp.dll module handle unavailable; idle pacing falls back to 90fps timer");
                 return;
             }
             IntPtr p = GetProcAddress(mod, "DCompositionWaitForCompositorClock");
             if (p == IntPtr.Zero) {
-                VLog("pace", "DCompositionWaitForCompositorClock not exported; falling back to 90fps timer pacing");
+                VLog("pace", "DCompositionWaitForCompositorClock not exported; idle pacing falls back to 90fps timer");
                 return;
             }
             clockWait = (WaitForCompositorClockProc)Marshal.GetDelegateForFunctionPointer(p, typeof(WaitForCompositorClockProc));
             clockModeOk = true;
-            VLog("pace", "compositor clock wait resolved; frame pacing follows the compositor clock");
+            VLog("pace", "compositor clock wait resolved; idle pacing follows the compositor clock");
         } catch (Exception ex) {
             clockWait = null;
             clockModeOk = false;
-            VLog("pace", "compositor clock wait unavailable (" + ex.GetType().Name + ": " + ex.Message + "); falling back to 90fps timer pacing");
+            VLog("pace", "compositor clock wait unavailable (" + ex.GetType().Name + ": " + ex.Message + "); idle pacing falls back to 90fps timer");
         }
     }
 
@@ -1290,7 +1307,7 @@ public class GpuOverlay
         Stopwatch sw = Stopwatch.StartNew();
         lastTickMs = 0; lastPollMs = 0; lastAdmitMs = 0; lastStatsMs = 0; lastDemoMs = 0; lastCfgMs = 0;
         statsWindowStartMs = 0; logWindowStartMs = 0; lastFramePeriodMs = 0;
-        pacedFrames = 0; pacedTotal = 0;
+        pacedFrames = 0; pacedTotal = 0; lastFrameVsyncPaced = false;
         long lastLogPaced = 0;
         long framesPresented = 0;
         bool needClear = true;      // first frame (or after the last bubble left) clears and presents once
@@ -1303,6 +1320,8 @@ public class GpuOverlay
             double frameStart = sw.Elapsed.TotalMilliseconds;
             double now = frameStart;
             double dt = now - lastTickMs;
+            bool presented = false;
+            bool vsyncPaced = false;
             if (dt >= 0.5) {
                 lastTickMs = now;
                 try {
@@ -1315,18 +1334,21 @@ public class GpuOverlay
                 }
 
                 bool hasItems = items.Count > 0;
+                lastFrameVsyncPaced = false;
                 if (hasItems) {
                     double t0 = sw.Elapsed.TotalMilliseconds;
                     int res = DrawFrame(false);
                     drawAccum += sw.Elapsed.TotalMilliseconds - t0; drawCount++;
                     if (res != 0) { FailRender(res); break; }
                     framesPresented++;
+                    presented = true; vsyncPaced = lastFrameVsyncPaced;
                     needClear = true;
                 } else if (needClear) {
                     // Transition non-empty -> empty (or first frame): clear + present once.
                     int res = DrawFrame(true);
                     if (res != 0) { FailRender(res); break; }
                     framesPresented++;
+                    presented = true; vsyncPaced = lastFrameVsyncPaced;
                     needClear = false;
                 }
                 // else: idle with nothing to show -> no redraw, no Present, no Commit.
@@ -1334,7 +1356,16 @@ public class GpuOverlay
                 if (dt > 34.0) slowFrames++;
             }
 
-            Pace(sw, frameStart);
+            // Active frames were already paced by Present(1, 0) (it blocked until
+            // the compositor took the frame on a vblank boundary). Everything
+            // else - idle loop, sub-0.5ms spin, occluded Present - waits for the
+            // next compositor clock tick (or the 90fps timer fallback).
+            if (presented && vsyncPaced) {
+                pacedFrames++; pacedTotal++;
+                lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;
+            } else {
+                Pace(sw, frameStart);
+            }
 
             if (verbose && now - logWindowStartMs >= 2000.0) {
                 double span = Math.Max(1.0, now - logWindowStartMs);
@@ -1356,8 +1387,9 @@ public class GpuOverlay
             pacedTotal, framesPresented, elapsedMs / 1000.0, pacedTotal * 1000.0 / elapsedMs, slowFrames, items.Count, exitCode, clockFailTotal));
     }
 
-    // Pacing: wait for the next compositor clock tick; any persistent failure
-    // (or a missing export) falls back to a 90fps timer wait like DibOverlay.
+    // Idle pacing: wait for the next compositor clock tick; any persistent
+    // failure (or a missing export) falls back to a 90fps timer wait like
+    // DibOverlay. Active frames never come here: Present(1, 0) paces them.
     void Pace(Stopwatch sw, double frameStartMs)
     {
         if (clockModeOk && clockWait != null) {
@@ -1369,7 +1401,7 @@ public class GpuOverlay
                 threw = true;
                 clockModeOk = false;
                 LogAlways("pace", "compositor clock wait threw " + ex.GetType().Name + ": " + ex.Message +
-                    "; falling back to 90fps timer wait");
+                    "; idle pacing falls back to 90fps timer wait");
             }
             if (!threw) {
                 if (ret == 0) {
@@ -1389,7 +1421,7 @@ public class GpuOverlay
                 }
                 clockModeOk = false;
                 LogAlways("pace", "compositor clock wait failed 8 times in a row (last status=0x" + ret.ToString("X8") +
-                    "); falling back to 90fps timer wait");
+                    "); idle pacing falls back to 90fps timer wait");
             }
         }
         double used = sw.Elapsed.TotalMilliseconds - frameStartMs;
@@ -1575,15 +1607,20 @@ public class GpuOverlay
                 (hr == D2DERR_RECREATE_TARGET ? " (D2DERR_RECREATE_TARGET)" : "");
             return EXIT_ENDDRAW;
         }
-        // Sync interval 0: pacing is already owned by the compositor clock wait
-        // (or the 90fps timer fallback); DXGI itself does not wait for vblank,
-        // so Present never double-synchronizes against the compositor clock.
-        int phr = swapChain.M08_Present(0, 0);
+        // Sync interval 1 on the 3-buffer flip-model swapchain: Present blocks
+        // until the compositor takes the frame on a vblank boundary, so the
+        // frame cadence IS the display refresh (no separate clock wait for
+        // active frames). The old sync=0 + clock-wait pair blocked inside
+        // Present for 12-57ms once DWM back-pressure built up with 2 buffers.
+        int phr = swapChain.M08_Present(1, 0);
         if (phr < 0) {
             lastBad = "Present hr=" + Hex(phr) +
                 ((phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) ? " (DXGI_ERROR_DEVICE_REMOVED/RESET)" : "");
             return EXIT_PRESENT;
         }
+        // DXGI_STATUS_OCCLUDED (>= 0): frame accepted but not vblank-paced;
+        // the render loop paces the next iteration with the idle clock wait.
+        lastFrameVsyncPaced = (phr != DXGI_STATUS_OCCLUDED);
         int chr = dcomp.M03_Commit();
         if (chr < 0) { lastBad = "DComp Commit hr=" + Hex(chr); return EXIT_COMMIT; }
         return 0;
@@ -1873,9 +1910,9 @@ public class GpuOverlay
         }
     }
 
-    // Unconditional every 3s; "fps" is the paced compositor/timer tick frequency
-    // over the real elapsed window (never zero while idle). Counters reset only
-    // after a successful file write.
+    // Unconditional every 3s; "fps" is the render cadence (presented frames
+    // while active, compositor/timer ticks while idle) per real elapsed window
+    // (never zero while idle). Counters reset only after a successful write.
     void WriteStats(double nowMs)
     {
         try {
