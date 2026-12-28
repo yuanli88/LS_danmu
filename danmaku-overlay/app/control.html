@@ -36,6 +36,9 @@
     --ok:#3ddc84; --warn:#ffb020;
     /* 表面与状态色（原来写死的几个值）：按钮悬停、主操作/选中、危险、滑块轨道、日志正文、断线横幅、toast */
     --surface-hover:#1a1e25; --surface-sel:#10201f; --surface-sel-hover:#122725; --edge-sel:#2a7f7c;
+    /* 主操作「开始/停止抓弹幕」两态实心块：未运行=实心青，运行中=实心红（红=停止） */
+    --btn-go-bg:#25f4ee; --btn-go-fg:#04211f; --btn-go-hover:#5ff7f2;
+    --btn-stop-bg:#d81f43; --btn-stop-fg:#ffffff; --btn-stop-hover:#e0244a;
     --surface-danger:#1e1216; --edge-danger:#6b2a37;
     --track:#2c333d; --log-text:#b6c0cd;
     --banner-bg:#231a10; --banner-line:#5a4320;
@@ -52,6 +55,8 @@
     --cyan:#0a6b66; --pink:#c81e3f; --danger-text:#c0203c;
     --ok:#127a48; --warn:#8a5600;
     --surface-hover:#edf1f6; --surface-sel:#e2f5f3; --surface-sel-hover:#d7efec; --edge-sel:#0b746e;
+    --btn-go-bg:#0b746e; --btn-go-fg:#ffffff; --btn-go-hover:#0a6660;
+    --btn-stop-bg:#c81e3f; --btn-stop-fg:#ffffff; --btn-stop-hover:#b01a37;
     --surface-danger:#fdeef1; --edge-danger:#c81e3f;
     --track:#c6ced9; --log-text:#2a3340;
     --banner-bg:#fff5e3; --banner-line:#e8b96a;
@@ -113,8 +118,13 @@
   button:hover:not(:disabled){border-color:var(--line-hover); background:var(--surface-hover)}
   button:active:not(:disabled){transform:translateY(1px)}
   button:disabled{opacity:.45; cursor:default}
-  button.primary{border-color:var(--edge-sel); background:var(--surface-sel); color:var(--cyan)}
-  button.primary:hover:not(:disabled){border-color:var(--cyan); background:var(--surface-sel-hover)}
+  /* 开始/停止抓弹幕：实心青 ↔ 实心红，两态都是整页最抢眼的色块，一眼能定位。
+     （用 #b-start 限定，避免和常用直播间列表里的 button.go 撞名）
+     对比度（字/底）：夜间 青 12.3:1、红 5.0:1（hover 4.7:1）；白天 青 5.6:1、红 5.7:1，均过 WCAG AA */
+  #b-start{border-color:transparent; background:var(--btn-go-bg); color:var(--btn-go-fg); font-weight:600}
+  #b-start:hover:not(:disabled){border-color:transparent; background:var(--btn-go-hover)}
+  #b-start.run{border-color:transparent; background:var(--btn-stop-bg); color:var(--btn-stop-fg)}
+  #b-start.run:hover:not(:disabled){border-color:transparent; background:var(--btn-stop-hover)}
   button.danger{border-color:var(--edge-danger); background:var(--surface-danger); color:var(--danger-text)}
   button.ghost{background:transparent; border-color:transparent; color:var(--dim); font-weight:400}
   button.ghost:hover:not(:disabled){color:var(--text); border-color:var(--line-control); background:transparent}
@@ -318,7 +328,7 @@
     </div>
     <div class="bar">
       <button id="b-open">打开抖音</button>
-      <button id="b-start" class="primary" title="开始抓弹幕并打开弹幕窗">开始抓弹幕</button>
+      <button id="b-start" title="开始抓弹幕并打开弹幕窗">开始抓弹幕</button>
       <div class="theme-group">
         <span class="k" id="theme-k">主题</span>
         <div class="chips" id="theme-sw" role="group" aria-labelledby="theme-k">
@@ -853,7 +863,7 @@ function paint(s){
     bStart.removeAttribute('aria-busy');
     bStart.textContent = running ? '停止抓弹幕' : '开始抓弹幕';
   }
-  bStart.className = running ? '' : 'primary';
+  bStart.className = running ? 'run' : '';  // run=运行中实心红，默认=未运行实心青
   bStart.title = running ? '停止抓弹幕并关闭弹幕窗' : '开始抓弹幕并打开弹幕窗';
 
   // 直播间整理：画面弹幕结果，失败也能一眼看到

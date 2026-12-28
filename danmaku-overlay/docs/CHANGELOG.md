@@ -1740,3 +1740,12 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 
 - `app/control.html` 顶栏 `.bar` 内两个按钮 DOM 顺序调整为 `打开抖音` 在前、`开始抓弹幕`（主按钮）在后；短剧模式下 `打开抖音` 本就 `display:none` 隐藏，「开始抓弹幕」直接占最左位。
 - 逻辑、事件绑定、禁用/隐藏规则不变（按 id 绑定，与 DOM 顺序无关）；流程文案「打开抖音 → 挑直播间 → 开始抓弹幕」与新布局一致。
+
+## 五十三、主操作「开始/停止抓弹幕」两态实心强调（2026-12-28）
+
+需求：顶栏右侧按钮启动后由「开始抓弹幕」变「停止抓弹幕」，但运行态原为普通灰底描边，不够醒目、有时一眼找不到；要求颜色强调（确认：停止态实心红底白字、不加动效、开始态同步实心青底）。
+
+- `app/control.html` 主题令牌新增 `--btn-go-bg/fg/hover`、`--btn-stop-bg/fg/hover`（夜间/白天两套）；删除已无引用的 `button.primary` 规则。
+- 用 `#b-start` 限定（避免与常用直播间列表里的 `button.go` 撞名）：未运行=实心青（夜间底 `#25f4ee` 深字 `#04211f`；白天底 `#0b746e` 白字），运行中 `#b-start.run`=实心红（夜间底 `#d81f43`、白天 `#c81e3f`，均白字），`font-weight:600`；hover 加深/变亮均保持 AA。
+- JS：`bStart.className = running ? 'run' : ''`；HTML 初始去掉 `class="primary"`。
+- 对比度（字/底）：夜间青 12.3:1、红 5.0:1（hover 4.7:1）；白天青 5.6:1、红 5.7:1，均过 WCAG 2.2 AA；无头 Edge 截图实测夜间/白天两态 + 停止态均醒目可辨。
