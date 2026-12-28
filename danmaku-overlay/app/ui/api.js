@@ -15,6 +15,7 @@ const roomTidy = require('../core/room-tidy');
 const pageClean = require('../core/page-clean');
 const rooms = require('../core/rooms');
 const shutdown = require('../core/shutdown');
+const lossless = require('../core/lossless');
 const { now, ring, stats, funnel, runtime, state, writeState, saveCfg, saveFilter, saveDanmakuCfg, saveRoomTidyCfg, saveSourceCfg, saveDramaCfg } = require('../core/state');
 const { json, readBody } = require('./http-utils');
 
@@ -106,6 +107,8 @@ async function snapshot() {
     roomTidy: roomTidy.snapshot(),
     pageClean: pageClean.snapshot(),
     rooms: rooms.snapshot(),
+    // 小黄鸭：只读缓存不阻塞（首次同步探测一次，过期后台异步刷新），形如 { running, exe, source, saved }
+    lossless: lossless.status(false),
     danmaku: isDrama ? {
       cooldown: runtime.dramaCfg.cooldown,
       scope: runtime.dramaCfg.scope,
@@ -554,6 +557,20 @@ function startUi() {
         }
         if (p === '/api/overlay/start') return json(res, 200, overlay.startOverlay());
         if (p === '/api/overlay/stop') return json(res, 200, overlay.stopOverlay());
+        // 小黄鸭（Lossless Scaling）：一键启动 / 强制重新检测 / 保存或清除手动路径
+        if (p === '/api/lossless/launch') return json(res, 200, await lossless.launch());
+        if (p === '/api/lossless/detect') {
+          const st = lossless.detect();
+          const note = st.exe
+            ? `已找到（${lossless.SOURCE_NAMES[st.source] || st.source}）：${st.exe}`
+            : '未找到小黄鸭';
+          return json(res, 200, Object.assign({ ok: true, note }, st));
+        }
+        if (p === '/api/lossless/path') {
+          const body = await readBody(req);
+          const r = lossless.savePath(body.path);
+          return json(res, 200, Object.assign(r, { lossless: lossless.status(false) }));
+        }
         // 旧按钮接口保留，行为升级成和一键退出一致
         if (p === '/api/quit' || p === '/api/shutdown-all') {
           const body = await readBody(req);

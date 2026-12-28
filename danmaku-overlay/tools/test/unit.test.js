@@ -25,6 +25,7 @@ const rooms = require('../../app/core/rooms');
 const pb = require('../../app/core/protobuf');
 const { readBody, json } = require('../../app/ui/http-utils');
 const api = require('../../app/ui/api');
+const lossless = require('../../app/core/lossless');
 
 // 把若干 Buffer/字符串块包装成最小的 req（只需要 on('data')/on('end')/on('error')/resume()）
 function fakeReq(chunks) {
@@ -245,4 +246,100 @@ test('http-utils: json 写响应头与 JSON 体', () => {
   assert.equal(calls[0][1], 403);
   assert.equal(calls[0][2]['Content-Type'], 'application/json; charset=utf-8');
   assert.equal(calls[1][1], JSON.stringify({ ok: false, note: 'x' }));
+});
+
+// ------------------------------ 小黄鸭（Lossless Scaling） ------------------------------
+// 只测纯函数：路径校验与 VDF 解析。真实探测/启动依赖本机安装位置和进程，不放进单测
+
+test('lossless: isLosslessExe 只认真实存在的 LosslessScaling.exe（文件名大小写不敏感）', () => {
+  const dir = path.join(TMP_RUNTIME, 'lossless-exe');
+  fs.mkdirSync(dir, { recursive: true });
+  // 实际文件名取小写，校验时分别用三种大小写去问
+  const lower = path.join(dir, 'losslessscaling.exe');
+  fs.writeFileSync(lower, '', 'utf8');
+  assert.equal(lossless.isLosslessExe(lower), true);
+  assert.equal(lossless.isLosslessExe(path.join(dir, 'LosslessScaling.exe')), true);
+  assert.equal(lossless.isLosslessExe(path.join(dir, 'LOSSLESSSCALING.EXE')), true);
+
+  // 文件名不对 / 不存在 / 空值 / 非字符串一律拒绝
+  assert.equal(lossless.isLosslessExe(path.join(dir, 'other.exe')), false);
+  assert.equal(lossless.isLosslessExe(path.join(dir, 'LosslessScaling.exe.bak')), false);
+  assert.equal(lossless.isLosslessExe(path.join(dir, 'missing', 'LosslessScaling.exe')), false);
+  assert.equal(lossless.isLosslessExe(''), false);
+  assert.equal(lossless.isLosslessExe('   '), false);
+  assert.equal(lossless.isLosslessExe(null), false);
+  assert.equal(lossless.isLosslessExe(undefined), false);
+  assert.equal(lossless.isLosslessExe(123), false);
+
+  // 同名目录不算文件（Windows 文件名不区分大小写，放独立子目录里免得和上面的真文件撞名）
+  const dir2 = path.join(TMP_RUNTIME, 'lossless-dir');
+  const asDir = path.join(dir2, 'LosslessScaling.exe');
+  fs.mkdirSync(asDir, { recursive: true });
+  assert.equal(lossless.isLosslessExe(asDir), false);
+});
+
+test('lossless: resolveLosslessPath 支持只填安装目录，也支持完整 exe', () => {
+  const base = path.join(TMP_RUNTIME, 'lossless-dir-input');
+  const dir = path.join(base, 'Lossless Scaling');
+  fs.mkdirSync(dir, { recursive: true });
+  const exe = path.join(dir, 'LosslessScaling.exe');
+  fs.writeFileSync(exe, '', 'utf8');
+
+  // 只填目录：解析成目录下的 exe
+  assert.equal(lossless.resolveLosslessPath(dir), exe);
+  // 目录带首尾空白 / 引号（复制路径常见形态）也能认
+  assert.equal(lossless.resolveLosslessPath('  "' + dir + '"  '), exe);
+  // 目录末尾带分隔符
+  assert.equal(lossless.resolveLosslessPath(dir + path.sep), exe);
+
+  // 直接填 exe 完整路径照旧
+  assert.equal(lossless.resolveLosslessPath(exe), exe);
+
+  // 目录里没有 exe / 路径不存在 / 空 / 非字符串 → ''
+  const emptyDir = path.join(base, 'empty');
+  fs.mkdirSync(emptyDir, { recursive: true });
+  assert.equal(lossless.resolveLosslessPath(emptyDir), '');
+  assert.equal(lossless.resolveLosslessPath(path.join(base, 'nope')), '');
+  assert.equal(lossless.resolveLosslessPath(''), '');
+  assert.equal(lossless.resolveLosslessPath('   '), '');
+  assert.equal(lossless.resolveLosslessPath(null), '');
+  assert.equal(lossless.resolveLosslessPath(undefined), '');
+  assert.equal(lossless.resolveLosslessPath(123), '');
+});
+
+test('lossless: parseSteamLibraries 还原 VDF 转义反斜杠并按小写去重', () => {
+  const vdf = [
+    '"libraryfolders"',
+    '{',
+    '\t"0"',
+    '\t{',
+    '\t\t"path"\t\t"C:\\\\Program Files (x86)\\\\Steam"',
+    '\t\t"label"\t\t""',
+    '\t\t"contentid"\t\t"3522629805737104022"',
+    '\t}',
+    '\t"1"',
+    '\t{',
+    '\t\t"path"\t\t"D:\\\\SteamLibrary"',
+    '\t}',
+    '\t"2"',
+    '\t{',
+    '\t\t"path"\t\t"d:\\\\steamlibrary"',
+    '\t}',
+    '\t"3"',
+    '\t{',
+    '\t\t"path"\t\t"E:\\\\游戏 库\\\\Steam"',
+    '\t}',
+    '}',
+  ].join('\n');
+  assert.deepEqual(lossless.parseSteamLibraries(vdf), [
+    'C:\\Program Files (x86)\\Steam',
+    'D:\\SteamLibrary',
+    'E:\\游戏 库\\Steam',
+  ]);
+
+  // 没有 path 行 / 空输入 / 非字符串返回空数组
+  assert.deepEqual(lossless.parseSteamLibraries('"libraryfolders" { }'), []);
+  assert.deepEqual(lossless.parseSteamLibraries(''), []);
+  assert.deepEqual(lossless.parseSteamLibraries(null), []);
+  assert.deepEqual(lossless.parseSteamLibraries(undefined), []);
 });

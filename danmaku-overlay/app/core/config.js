@@ -28,6 +28,8 @@ const OVERLAY_STATS_FILE = path.join(RUNTIME, 'overlay-stats.json');
 const ROOM_TIDY_FILE = path.join(RUNTIME, 'room-tidy-config.json');
 const PAGE_CLEAN_FILE = path.join(RUNTIME, 'page-clean-config.json');
 const ROOMS_FILE = path.join(RUNTIME, 'rooms.json');
+// 小黄鸭（Lossless Scaling）手动路径：{"exe":"..."}，删掉文件就回到全自动检测
+const LOSSLESS_CFG_FILE = path.join(RUNTIME, 'lossless-config.json');
 // 短剧来源：独立 feed，不跟抖音直播混在一起（两套来源互不串台）
 const DRAMA_FEED_FILE = path.join(RUNTIME, 'danmaku-drama.jsonl');
 const SOURCE_FILE = path.join(RUNTIME, 'source-config.json');
@@ -403,7 +405,7 @@ function loadKeywords() {
 
 module.exports = {
   ROOT, args, flag, opt,
-  RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE, ROOM_TIDY_FILE, PAGE_CLEAN_FILE, ROOMS_FILE,
+  RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE, ROOM_TIDY_FILE, PAGE_CLEAN_FILE, ROOMS_FILE, LOSSLESS_CFG_FILE,
   DRAMA_FEED_FILE, SOURCE_FILE, DRAMA_CFG_FILE,
   PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_SCRIPT,
   BROWSERS, PS_EXE, readExpr, hideExpr,

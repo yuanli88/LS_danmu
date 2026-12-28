@@ -1749,3 +1749,39 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - 用 `#b-start` 限定（避免与常用直播间列表里的 `button.go` 撞名）：未运行=实心青（夜间底 `#25f4ee` 深字 `#04211f`；白天底 `#0b746e` 白字），运行中 `#b-start.run`=实心红（夜间底 `#d81f43`、白天 `#c81e3f`，均白字），`font-weight:600`；hover 加深/变亮均保持 AA。
 - JS：`bStart.className = running ? 'run' : ''`；HTML 初始去掉 `class="primary"`。
 - 对比度（字/底）：夜间青 12.3:1、红 5.0:1（hover 4.7:1）；白天青 5.6:1、红 5.7:1，均过 WCAG 2.2 AA；无头 Edge 截图实测夜间/白天两态 + 停止态均醒目可辨。
+
+## 五十四、控制中心一键启动小黄鸭（2026-12-28）
+
+需求：在控制中心直接拉起小黄鸭（Lossless Scaling），不用每次自己去 Steam / 文件夹里找；启动一次后要能记住位置（本机有两份：Steam 一份、迅雷下载的绿色版一份）。
+
+- **新增 `app/core/lossless.js`**：
+  - 纯函数 `isLosslessExe(p)`（非空字符串、`basename` 小写等于 `losslessscaling.exe`、`fs.statSync().isFile()`）与 `parseSteamLibraries(vdfText)`（正则 `"path"\s+"([^"]+)"`，`\\` 还原成 `\`，按小写去重）。
+  - 探测：一次 PowerShell 调用（`-NoProfile -NonInteractive`，开头 `[Console]::OutputEncoding = UTF8`、`$ErrorActionPreference='SilentlyContinue'`）输出 `ConvertTo-Json -Compress` 的 `{running, pid, runningPath, steamDirs, vdfs, registry}`；PowerShell 只报原始路径不校验存在性，回 Node 逐个 `isLosslessExe` 校验，按 **saved → running → steam → registry** 选第一个有效项。不用 `WScript.Shell` COM、不探测开始菜单快捷方式。
+  - `steam`：`HKCU:\SOFTWARE\Valve\Steam` 的 `SteamPath`、`HKLM:\SOFTWARE\WOW6432Node\Valve\Steam` 的 `InstallPath`，各拼 `steamapps\common\Lossless Scaling\LosslessScaling.exe`；再解析 `steamapps\libraryfolders.vdf` 里所有库目录下的同一相对路径。`registry`：三个 Uninstall 根下 `DisplayName -match '^Lossless Scaling$'` 的 `InstallLocation\LosslessScaling.exe` 与 `DisplayIcon`（去 `,数字` 与引号，仅 `.exe`）。
+  - `status(refresh)`：缓存 10 秒；首次同步探测一次，过期先回旧缓存并后台 `spawn` 异步探测刷新（不卡每秒轮询），`refresh=true` 同步探测。`detect()` 强制同步探测返回 `{running, pid, runningPath, runningExe, exe, source, candidates}`。`savePath(p)`：去空白/首尾引号，空 → 删除 `runtime/lossless-config.json` 返回 `已切回自动检测`，非法返回 `ok:false`，合法落盘 `{exe}` 返回 `已保存小黄鸭路径`。`launch()`：已在运行返回 `小黄鸭已经在运行了` 且无有效手动路径时把运行中进程路径写入配置；否则 `spawn(exe, [], {detached:true, stdio:'ignore', cwd: dirname(exe)}).unref()`（不做 shell 拼接），约 1.5 秒后复查进程，起来报 `已启动小黄鸭`、没起来报失败；模块内 `launching` 标志防连点（`正在启动小黄鸭…`）。
+  - 关键动作 `console.log`（进控制中心日志 ring）：如 `尝试启动小黄鸭（来源：steam）：<路径>`、`已启动小黄鸭（来源：steam）`、`小黄鸭已在运行，已记住它的路径：<路径>`。
+- **`app/core/config.js`**：新增 `LOSSLESS_CFG_FILE = path.join(RUNTIME, 'lossless-config.json')` 并导出（跟着 `--runtime` 走，隔离实例不碰生产配置）。
+- **`app/ui/api.js`**：`snapshot()` 增加 `lossless: lossless.status(false)`（`{running, exe, source, saved}`，不阻塞）；POST 新增 `/api/lossless/launch`、`/api/lossless/detect`（返回 `Object.assign({ok:true, note}, 状态)`，note 形如 `已找到（Steam）：<路径>` / `未找到小黄鸭`）、`/api/lossless/path`（`readBody` 取 `path` 调 `savePath`，结果附最新 `lossless` 状态）。
+- **`app/control.html`**：
+  - 顶栏 `.bar` 在「打开抖音」与「开始抓弹幕」之间加 `#b-ls`「启动小黄鸭」，两种来源常显（不受 `only-dy` / `b-open` 隐藏影响）；`paint()` 同步：运行中 →「小黄鸭运行中」+ `disabled`，否则可点；点击 `lsBusy` 置位、按钮变「启动中…」+ 禁用，`await post('/api/lossless/launch')` 后 `refresh()`。
+  - 「显示」卡片底部（`card-tips` 之后）加「小黄鸭路径」行：`#ls-path` 文本框 + `#ls-save`「保存」+ `#ls-detect`「重新检测」（复用现有 `.row/.k/.chip/input[type=text]/.tip`，无新增颜色）；下方 `#ls-status`（`role="status"`）显示 `已保存路径：…` / `已自动找到（Steam|注册表|运行中）：…` / `小黄鸭正在运行：…` / 找不到提示。输入框正在聚焦（`document.activeElement`）不覆盖，只在首次或 `s.lossless.saved` 变化时经 `dataset.saved` 回填；保存成功后清 `dataset.saved` 让 `paint` 回填规范化后的值；回车等同保存。
+- **`tools/test/unit.test.js`**：新增 2 个用例（共 15 个）：`isLosslessExe`（真实存在的 `losslessscaling.exe` 三种大小写为真；`other.exe` / `.exe.bak` / 不存在 / 空 / 非字符串 / 同名目录为假）、`parseSteamLibraries`（多 `"path"`、`\\` 还原、小写去重、中文空格保留、无匹配/空/非字符串返回 `[]`）。不依赖本机安装位置与真实进程。
+- **文档**：`README.md` 新增「一键启动小黄鸭（Lossless Scaling）」一节，并在目录结构、`runtime/` 配置清单补 `lossless.js` / `lossless-config.json`。
+- **验证**：
+  - `npm test` 15/15 通过；`node tools/check-syntax.js` 25 个 JS 文件通过；抽取 `control.html` 两个 `<script>` 块拼临时文件 `node --check` 退出码 0。
+  - 本机隔离探测（`--runtime runtime/test-ls-probe`）：小黄鸭未运行时 `detect()` 命中 `steam` 的 `C:\Program Files (x86)\Steam\steamapps\common\Lossless Scaling\LosslessScaling.exe`（约 0.5 秒）；手动启动小黄鸭后 `running=true`、`source=running`。
+  - 隔离实例 `node app/server.js --ui --ui-port 18787 --runtime runtime/test-ls --port 19222 --drama-port 19223`（不碰生产 8787 / 9222）：`GET /api/state` 的 `lossless.exe` 真实存在；缓存过期后连续 4 次 `/api/state` 为 11/4/3/3ms（后台异步刷新，未阻塞轮询），单独脚本测得首次同步探测 482ms、过期后 `status(false)` 8ms、后台刷新后 0ms。
+  - `POST /api/lossless/path`：`C:\Windows\notepad.exe` → `ok:false 不是有效的 LosslessScaling.exe 路径`；不存在的 `D:\nope\LosslessScaling.exe` → `ok:false`；带首尾空格+引号的 Steam 路径 → `ok:true`，`runtime/test-ls/lossless-config.json` 落盘为去引号后的路径、`source=saved`；`D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling\LosslessScaling.exe` → `ok:true` 原样落盘（中文+空格）；空白 `path` → `已切回自动检测` 且配置文件被删除。
+  - `POST /api/lossless/detect` → `ok:true`、`note=已找到（Steam）：…`；运行中时 `note=已找到（运行中）：…`、`pid=34264`、`source=running`。
+  - `POST /api/lossless/launch`：未运行时真实拉起（2659ms 返回 `{ok:true, running:true, note:'已启动小黄鸭'}`，`Get-Process` 见 `LosslessScaling` pid 34264，Steam 版 `config.ini` 未改写）；再点一次（已在运行）返回 `小黄鸭已经在运行了` 且无手动路径时自动写入 `lossless-config.json`、`source=saved`；清除手动路径后再点仍能自动记住。日志 ring 见 `尝试启动小黄鸭（来源：steam）`、`已启动小黄鸭（来源：steam）`、`小黄鸭已在运行，已记住它的路径：…`。
+  - 测试实例经 `POST /api/shutdown-all` 退出，生产 8787（pid 24972）全程存活；`runtime/test-ls` 已删除。未执行 git commit。
+
+## 五十五、小黄鸭手动路径支持只填安装目录（2026-12-28）
+
+需求：小黄鸭路径不想填到 `LosslessScaling.exe`，只填安装目录即可（如 `D:/迅雷下载/小黄鸭补帧 LSFG4.0\Lossless Scaling`）。
+
+- **`app/core/lossless.js`**：新增纯函数 `resolveLosslessPath(p)`——去掉首尾空白与首尾引号后，先按 `isLosslessExe` 直接认 exe 路径；否则若 `fs.statSync(s).isDirectory()`，在目录里按大小写不敏感找 `LosslessScaling.exe` 并校验后返回完整路径；都不是返回 `''`。两端一致地走它：`savePath(p)` 保存前解析（配置里统一落盘 exe 完整路径，提示改为「这个目录里没找到 LosslessScaling.exe，也不是有效的 exe 路径」）；`evaluate()` 里已保存值也经它解析（兼容手工把目录写进 `runtime/lossless-config.json`）；`launch()` 的 `savedOk`/`exe` 同步改为解析后的值。
+- **`app/control.html`**：标签「小黄鸭路径」→「小黄鸭目录」，占位符改为「自动检测；也可填安装目录，如 D:/迅雷下载/小黄鸭补帧 LSFG4.0\Lossless Scaling」，`aria-label` 同步（也说明可填 exe 完整路径）；注释更新。
+- **`app/core/lossless.js` 导出**加 `resolveLosslessPath`。
+- **`README.md` / `docs/CHANGELOG.md`**：手动路径说明改为「填安装目录即可，直接填 exe 也认，保存时统一解析成 exe 完整路径」。
+- **验证**：`npm test` 16/16（新增 `resolveLosslessPath` 用例：目录、带空白/引号/末尾分隔符的目录、完整 exe、无 exe 目录、不存在、空/非字符串）、`node tools/check-syntax.js` 25 文件通过、`control.html` 两段脚本 `node --check` 通过；隔离实例 `--ui-port 18789 --port 19222 --drama-port 19223 --runtime runtime/test-ls3`：提交 `{"path":"D://迅雷下载//小黄鸭补帧 LSFG4.0//Lossless Scaling"}` → `ok:true`，落盘 `{"exe":"D://迅雷下载//小黄鸭补帧 LSFG4.0//Lossless Scaling//LosslessScaling.exe"}`，`source=saved`；`C:/Windows` 目录 → `ok:false 这个目录里没找到 LosslessScaling.exe，也不是有效的 exe 路径`；空路径 → `已切回自动检测` 且配置删除；未运行时按该保存路径 `POST /api/lossless/launch` → 约 2.4 秒返回 `已启动小黄鸭`，`tasklist` 见绿色版进程，随后手动关闭；运行中再点返回 `小黄鸭已经在运行了` 并自动记住绿色版路径。测试目录与临时文件已清理，生产 8787 未触碰。

@@ -68,6 +68,7 @@ danmaku-overlay/
 │   │   ├── page-clean.js    画面清理：注入 <style id="dyget-page-clean"> 隐藏送礼条/特效/顶栏等（四档）
 │   │   ├── frame-keepalive.js 帧节拍维持器：注入每帧微动的小元素，稳定小黄鸭补帧输入帧
 │   │   ├── rooms.js         常用直播间：收藏落盘，房间号与链接归一
+│   │   ├── lossless.js      小黄鸭（Lossless Scaling）：路径探测、运行状态缓存、一键启动
 │   │   └── overlay.js       弹幕窗进程起停 + 统计回报
 │   └── ui/                  控制台 HTTP 层
 │       ├── api.js           路由与状态快照
@@ -117,7 +118,8 @@ danmaku-overlay/
 `page-clean-config.json`（画面清理档位，默认 `{"preset":1,"fullscreenOnly":false}`）、
 `rooms.json`（常用直播间）、
 `source-config.json`（当前来源 `{"source":"douyin"|"drama"}`，默认 `douyin`）、
-`drama-config.json`（短剧过滤：`{cooldown, scope, dedup, earlyMs}`）。
+`drama-config.json`（短剧过滤：`{cooldown, scope, dedup, earlyMs}`）、
+`lossless-config.json`（小黄鸭手动保存的路径 `{"exe":"..."}`，没有则全自动检测）。
 
 弹幕来源：
 
@@ -269,6 +271,18 @@ danmaku-overlay/
 - 往直播页注入一个 2×2 像素、透明、`pointer-events:none` 的 fixed 元素 `#dyget-frame-beat`，用 `requestAnimationFrame` 每帧翻转亚像素位移与极低透明度（0.004↔0.006），保证合成器每帧都有新画面提交。
 - 幂等：元素在且 rAF 还在跑时直接返回 `present`，不重建循环；`connectTo` 连上即注入，主循环每 2 秒补注一次，换房 / 刷新后自动恢复。
 - 默认开启；采集端加 `--no-frame-beat` 可关闭（`config.FRAME_BEAT`）。状态记在 `runtime.frameBeat`。
+
+## 一键启动小黄鸭（Lossless Scaling）
+
+控制中心顶栏「启动小黄鸭」按钮（抖音直播 / 短剧播放器两种来源都常显，在「打开抖音」和「开始抓弹幕」之间）：
+点一下直接拉起 `LosslessScaling.exe`，不用再自己去 Steam 或文件夹里找。运行中按钮变「小黄鸭运行中」并禁用；
+第一次手动打开过小黄鸭之后，控制中心会自动记住它的位置（绿色版 / 自定义目录也能认出来）。
+
+- **路径自动检测顺序**（`app/core/lossless.js`，命中即停）：**已保存**（`runtime/lossless-config.json` 的 `exe`）→ **运行中进程**（`LosslessScaling` 进程自身的可执行文件路径，最准）→ **Steam**（注册表 `SteamPath` / `InstallPath` + `steamapps\libraryfolders.vdf` 里所有库目录下的 `steamapps\common\Lossless Scaling\LosslessScaling.exe`）→ **注册表**（卸载项 `DisplayName` 恰好为 `Lossless Scaling` 的 `InstallLocation` / `DisplayIcon`）。开始菜单快捷方式（`.lnk`）不探测（`WScript.Shell` COM 在本机被安全策略拦）。
+- **手动路径**在「显示」卡片底部「小黄鸭目录」：填安装目录即可（如 `D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling`，后端自动找目录下的 `LosslessScaling.exe`），直接填 exe 完整路径也认；保存时统一解析成 exe 完整路径落盘（留空保存 = 清除手动路径、切回自动检测），「重新检测」立即重新探测；下方状态行显示当前结果（如 `已自动找到（Steam）：…` / `已保存路径：…` / 小黄鸭运行中 / 未找到的提示）。
+- **配置文件**：`runtime/lossless-config.json`（`{"exe":"..."}`，只记手动保存 / 自动记住的路径，删掉文件就回到全自动检测）。
+- **接口**：`POST /api/lossless/launch`（启动；已在运行则返回「已经在运行了」，没手动路径时顺手记住运行中进程路径；启动后约 1.5 秒复查进程，没起来如实报失败；在途防连点）、`POST /api/lossless/detect`（强制重新探测并返回 `{ok, note, running, pid, exe, source, candidates}`）、`POST /api/lossless/path {path}`（保存 / 清除手动路径，非法返回 `ok:false`）。`/api/state` 的 `lossless` 字段（`{running, exe, source, saved}`）只读缓存、不阻塞每秒轮询（缓存 10 秒，过期后台异步刷新）。
+- 启动只用 `spawn(exe, [], {detached:true, stdio:'ignore', cwd:exe所在目录})`，不经过 shell 拼字符串。
 
 ## 常用直播间（快速链接）
 

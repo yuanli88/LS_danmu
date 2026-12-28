@@ -328,6 +328,7 @@
     </div>
     <div class="bar">
       <button id="b-open">打开抖音</button>
+      <button id="b-ls" title="启动小黄鸭（Lossless Scaling）补帧软件">启动小黄鸭</button>
       <button id="b-start" title="开始抓弹幕并打开弹幕窗">开始抓弹幕</button>
       <div class="theme-group">
         <span class="k" id="theme-k">主题</span>
@@ -475,6 +476,13 @@
       </div>
     </div>
     <p class="card-tips"><span>字号、流速、渲染方式、显卡改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
+    <div class="row" style="margin-top:12px">
+      <label class="k" for="ls-path">小黄鸭目录</label>
+      <input type="text" id="ls-path" maxlength="300" placeholder="自动检测；也可填安装目录，如 D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling" aria-label="小黄鸭安装目录（也可填 LosslessScaling.exe 完整路径）">
+      <button id="ls-save" class="chip" title="保存手动路径；留空保存 = 切回自动检测">保存</button>
+      <button id="ls-detect" class="chip" title="立即重新探测小黄鸭位置和运行状态">重新检测</button>
+    </div>
+    <p class="tip" id="ls-status" role="status" style="margin:8px 0 0">正在检测小黄鸭…</p>
   </section>
 
   <section class="card" id="sec-filter" aria-labelledby="h-filter">
@@ -552,6 +560,7 @@ const $ = (id) => document.getElementById(id);
 let snap = null;
 let startBusy = false;      // 「开始/停止抓弹幕」请求在途，期间按钮不可点
 let startBusyText = '';     // 在途时按钮上的文案（启动中… / 停止中…）
+let lsBusy = false;         // 「启动小黄鸭」请求在途（后端要等 ~1.5 秒复查进程），期间按钮不可点
 
 // 主题：只改 html[data-theme]，样式全部走 CSS 变量。选择存 localStorage（见 head 里的防闪脚本），
 // 顺手同步 <meta name="theme-color">，Edge 的窗口边框/任务栏颜色跟着换。
@@ -865,6 +874,41 @@ function paint(s){
   }
   bStart.className = running ? 'run' : '';  // run=运行中实心红，默认=未运行实心青
   bStart.title = running ? '停止抓弹幕并关闭弹幕窗' : '开始抓弹幕并打开弹幕窗';
+
+  // 小黄鸭（Lossless Scaling）：顶栏按钮只负责启动，运行中变文案并禁用；
+  // 路径自动检测结果回显在「显示」卡片底部的手动路径区
+  const ls = s.lossless || {};
+  const bLs = $('b-ls');
+  if (lsBusy) {
+    bLs.disabled = true;
+    bLs.setAttribute('aria-busy', 'true');
+    bLs.textContent = '启动中…';
+    bLs.title = '正在启动小黄鸭…';
+  } else {
+    bLs.removeAttribute('aria-busy');
+    bLs.disabled = !!ls.running;
+    bLs.textContent = ls.running ? '小黄鸭运行中' : '启动小黄鸭';
+    bLs.title = ls.running ? '小黄鸭已经在运行了' : '启动小黄鸭（Lossless Scaling）补帧软件';
+  }
+  const lsPath = $('ls-path');
+  const lsSaved = String(ls.saved || '');
+  // 正在输入时不覆盖用户正在敲的值；只在首次或已保存路径变化时回填
+  if (document.activeElement !== lsPath && lsPath.dataset.saved !== lsSaved) {
+    lsPath.value = lsSaved;
+    lsPath.dataset.saved = lsSaved;
+  }
+  const lsStatus = $('ls-status');
+  const lsSrcName = { running: '运行中', steam: 'Steam', registry: '注册表' };
+  if (ls.running) {
+    lsStatus.textContent = ls.exe ? '小黄鸭正在运行：' + ls.exe : '小黄鸭正在运行';
+  } else if (ls.exe && ls.source === 'saved') {
+    lsStatus.textContent = '已保存路径：' + ls.exe;
+  } else if (ls.exe) {
+    lsStatus.textContent = '已自动找到（' + (lsSrcName[ls.source] || ls.source) + '）：' + ls.exe;
+  } else {
+    lsStatus.textContent = '未找到小黄鸭，先手动打开一次它会自动记住，或手动填写路径';
+  }
+  lsStatus.title = ls.exe || '';
 
   // 直播间整理：画面弹幕结果，失败也能一眼看到
   const rt = s.roomTidy;
@@ -1263,6 +1307,35 @@ async function refresh(){
 }
 
 $('b-open').onclick = () => post('/api/open-browser');
+
+// 小黄鸭一键启动：请求在途时按钮保持「启动中…」不可点（后端要等 ~1.5 秒复查进程）；
+// post 自带 toast 显示成功/失败原因，结束后 refresh() 重绘按钮为「小黄鸭运行中」或还原
+$('b-ls').onclick = async () => {
+  if (lsBusy) return;
+  lsBusy = true;
+  const b = $('b-ls');
+  b.disabled = true;
+  b.setAttribute('aria-busy', 'true');
+  b.textContent = '启动中…';
+  try {
+    await post('/api/lossless/launch');
+  } finally {
+    lsBusy = false;
+    await refresh();
+  }
+};
+
+// 小黄鸭手动路径：可填安装目录（后端自动找目录下的 LosslessScaling.exe）或直接填 exe 完整路径；
+// 留空保存 = 清除手动路径、切回自动检测；「重新检测」立即重新探测
+const saveLsPath = async () => {
+  const j = await post('/api/lossless/path', { path: $('ls-path').value });
+  // 保存成功后把输入框交还给 paint：回填为后端记下的值（去掉首尾引号/空白）
+  if (j && j.ok) delete $('ls-path').dataset.saved;
+  return j;
+};
+$('ls-save').onclick = saveLsPath;
+$('ls-path').onkeydown = (e) => { if (e.key === 'Enter') saveLsPath(); };
+$('ls-detect').onclick = () => post('/api/lossless/detect');
 
 // 显示设置：区域三档、渲染方式两档、字号/流速/透明度滑块。区域、字号、流速和渲染方式改了会重启弹幕窗，透明度和满屏策略即时生效
 // 改配置的请求串成一条链，按发生顺序依次落地，不丢补丁（之前 cfgBusy 直接 return 会把后一个改动吞掉）
