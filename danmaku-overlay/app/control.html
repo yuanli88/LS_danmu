@@ -506,6 +506,8 @@
       <button id="b-ls" title="启动小黄鸭（Lossless Scaling）补帧软件">启动小黄鸭</button>
       <button id="b-goto-log" type="button">查看日志</button>
     </div>
+    <!-- 抓弹幕浏览器：只读展示 /api/state 的 browserType/browserExe，改浏览器改 runtime/browser-config.json -->
+    <p class="card-tips"><span id="s-browser-type">浏览器：—</span></p>
   </section>
 
   <section class="card rooms only-dy" id="sec-rooms" aria-labelledby="h-rooms">
@@ -744,6 +746,10 @@ function paint(s){
   $('s-total').textContent = (st.danmakuTotal || 0) + ' 条';
   $('s-overlay').textContent = s.overlay ? '运行中' : '未启动';
   $('s-browser').textContent = s.browser ? '已打开' : '未打开';
+  // 抓弹幕浏览器只读展示：edge/chrome → Edge/Chrome，null → 未找到；旧后端没这字段时显示 —（重启控制端后生效）
+  const bt = s.browserType;
+  $('s-browser-type').textContent = '浏览器：' + (bt === 'edge' ? 'Edge' : bt === 'chrome' ? 'Chrome' : bt === null ? '未找到' : '—');
+  $('s-browser-type').title = s.browserExe || '';
   // 顶栏运行时长
   if (Number.isFinite(s.uptime)) {
     const m = Math.floor(s.uptime / 60), sec = s.uptime % 60;

@@ -38,7 +38,9 @@ const DRAMA_CFG_FILE = path.join(RUNTIME, 'drama-config.json');
 const PORT = Number(opt('port', 9222));
 // 短剧播放器 WebView2 的调试端口（启动器 tools/launch-drama-debug.ps1 固定用 9223）
 const DRAMA_PORT = Number(opt('drama-port', 9223));
-const PROFILE = path.join(ROOT, 'edge-profile-' + PORT);
+// 抓弹幕浏览器的 profile 目录（旧导出，等同 profileDir('edge', PORT)）。
+// 实际按解析出的浏览器类型分目录：edge-profile-<port> / chrome-profile-<port>，互不覆盖登录态
+const PROFILE = profileDir('edge', PORT);
 const LIVE_URL = 'https://live.douyin.com';
 const UI = flag('ui');
 const UI_PORT = Number(opt('ui-port', 8787));
@@ -50,12 +52,97 @@ const UI_HTML = path.join(__dirname, '..', 'control.html');
 const ASSETS = path.join(__dirname, '..', 'assets');
 const OVERLAY_SCRIPT = path.join(ROOT, 'app', 'danmaku-dib.ps1');
 
-const BROWSERS = [
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-];
+// 抓弹幕浏览器切换：runtime/browser-config.json。type 选浏览器，exe 显式覆盖 type 探测；
+// uiType / uiExe 是面板 --app 小窗用的（由 控制中心.bat 读），语义同上。
+// 文件缺失 / 坏 JSON / 越界值一律回退默认 auto，不报错、不写回文件
+const BROWSER_CFG_FILE = path.join(RUNTIME, 'browser-config.json');
+const BROWSER_DEFAULT = { type: 'auto', exe: '', uiType: 'auto', uiExe: '' };
+const BROWSER_TYPES = ['auto', 'edge', 'chrome'];
+// 进程名映射：关闭/清理脚本按它匹配，以后加浏览器只往这张表和候选表里加
+const BROWSER_PROCS = { edge: 'msedge.exe', chrome: 'chrome.exe' };
+// 候选安装位置（组内顺序即探测顺序）。Edge 沿用现状；Chrome 先 Program Files 再 (x86)
+const BROWSER_PATHS = {
+  edge: [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ],
+  chrome: [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ],
+};
+// auto 时的优先级：Edge 优先（老登录态在 edge-profile-9222 里），没装 Edge 再用 Chrome
+const BROWSER_ORDER = ['edge', 'chrome'];
+// Edge 专属启动开关：只在解析为 Edge 时附加；Chrome 不认这些特性名，传了也没用
+const EDGE_ONLY_FLAGS = ['--disable-features=msEdgeFirstRunFeature,msEdgeFirstRunExperience,msImplicitSignin'];
+// 旧导出，等于 browserCandidates('auto')（Edge 两个位置在前，再 Chrome），与改动前同序；
+// 新代码用 browserCandidates / resolveBrowser，别拿它当「当前生效浏览器」
+const BROWSERS = browserCandidates('auto');
+
+// type 收敛到合法值，缺失/非法一律按 auto
+function normBrowserType(type) {
+  return BROWSER_TYPES.includes(type) ? type : 'auto';
+}
+
+// 候选 exe 列表：edge/chrome 只给该类型的；auto 或未知按 BROWSER_ORDER 拼接（Edge 优先）
+function browserCandidates(type) {
+  const t = normBrowserType(type);
+  const out = [];
+  for (const k of (t === 'auto' ? BROWSER_ORDER : [t])) {
+    for (const p of BROWSER_PATHS[k] || []) out.push(p);
+  }
+  return out;
+}
+
+// profile 目录固定在 ROOT 下（不跟 --runtime 走，与改动前 edge-profile-<port> 位置一致）。
+// 类型缺失按 edge 算，保住旧目录；端口缺省用当前 cfg.PORT
+function profileDir(type, port) {
+  const t = type === 'chrome' ? 'chrome' : 'edge';
+  const n = Number(port);
+  return path.join(ROOT, t + '-profile-' + (Number.isFinite(n) && n > 0 ? n : PORT));
+}
+
+// 按 exe 文件名猜浏览器类型（显式 exe 覆盖时用），判不出返回 ''
+function guessBrowserType(exe) {
+  const base = path.basename(String(exe || '')).toLowerCase();
+  for (const [t, proc] of Object.entries(BROWSER_PROCS)) {
+    if (base === proc.toLowerCase()) return t;
+  }
+  return '';
+}
+
+// 读浏览器配置。字段非法只丢该字段、保留合法的，整份回退默认；不写回文件
+function loadBrowserCfg() {
+  const out = Object.assign({}, BROWSER_DEFAULT);
+  try {
+    const saved = JSON.parse(fs.readFileSync(BROWSER_CFG_FILE, 'utf8'));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      if (BROWSER_TYPES.includes(saved.type)) out.type = saved.type;
+      if (typeof saved.exe === 'string') out.exe = saved.exe.trim();
+      if (BROWSER_TYPES.includes(saved.uiType)) out.uiType = saved.uiType;
+      if (typeof saved.uiExe === 'string') out.uiExe = saved.uiExe.trim();
+    }
+  } catch {}
+  return out;
+}
+
+// 解析当前该用哪个浏览器：{ type:'edge'|'chrome'|null, exe, candidates }。
+// candidates 是依次尝试过的路径（显式 exe 排最前，后面按 type 的候选）。
+// 类型优先按 exe 文件名判定，判不出按配置的 type，auto 再不行按 edge。
+// exists 可注入（默认 fs.existsSync），单测不依赖本机装没装浏览器；找不到返回 type:null
+function resolveBrowser(cfgObj, exists) {
+  const has = typeof exists === 'function' ? exists : fs.existsSync;
+  const safeExists = (p) => { try { return !!has(p); } catch { return false; } };
+  const c = cfgObj && typeof cfgObj === 'object' ? cfgObj : {};
+  const type = normBrowserType(c.type);
+  const exe = typeof c.exe === 'string' ? c.exe.trim() : '';
+  const candidates = exe ? [exe].concat(browserCandidates(type)) : browserCandidates(type);
+  const hit = candidates.find(safeExists);
+  if (!hit) return { type: null, exe: '', candidates };
+  const t = guessBrowserType(hit) || (type === 'auto' ? 'edge' : type);
+  return { type: t, exe: hit, candidates };
+}
+
 const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 const DEDUP_MS = 700;          // 同句话在多少毫秒内算重复（挡抖音重发/重连后的补发）
@@ -408,6 +495,8 @@ module.exports = {
   RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE, ROOM_TIDY_FILE, PAGE_CLEAN_FILE, ROOMS_FILE, LOSSLESS_CFG_FILE,
   DRAMA_FEED_FILE, SOURCE_FILE, DRAMA_CFG_FILE,
   PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_SCRIPT,
+  BROWSER_CFG_FILE, BROWSER_DEFAULT, BROWSER_TYPES, BROWSER_PROCS, BROWSER_PATHS, BROWSER_ORDER, EDGE_ONLY_FLAGS,
+  loadBrowserCfg, browserCandidates, resolveBrowser, profileDir,
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,

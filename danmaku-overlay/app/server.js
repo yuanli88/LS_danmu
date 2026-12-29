@@ -5,7 +5,7 @@
   server.js - 弹幕采集端 + 控制中心（入口 / 编排）
 
   两个身份：
-  1. 采集端：通过 Edge 调试通道读直播间弹幕，把结果落到 runtime/ 里。
+  1. 采集端：通过浏览器调试通道（Edge 或 Chrome，runtime/browser-config.json 可切换）读直播间弹幕，把结果落到 runtime/ 里。
      弹幕窗（danmaku-dib.ps1）读这两个文件，两个进程之间不直接通信。
        runtime/state.json    整体状态，每秒覆盖写
        runtime/danmaku.jsonl 新弹幕，只追加
@@ -38,6 +38,11 @@ async function main() {
 
   console.log(`弹幕采集端启动  端口 ${cfg.PORT}  短剧端口 ${cfg.DRAMA_PORT}  隐藏网页弹幕=${!cfg.KEEP_PAGE_DANMAKU}`);
   console.log(`来源：${cfg.SOURCE_NAMES[runtime.sourceCfg.source] || runtime.sourceCfg.source}`);
+  // 启动期解析一次当前浏览器并打印，配置在 runtime/browser-config.json（缺失/坏值回退 Edge 优先）。
+  // 只记录不拦截：真的找不到浏览器时由 launchBrowser 抛错，改动前启动也能跑下去
+  runtime.browserCfg = cfg.loadBrowserCfg();
+  const browser = cfg.resolveBrowser(runtime.browserCfg, fs.existsSync);
+  console.log(`浏览器：${browser.type || '未找到'}（${browser.exe || '没找到可用的 Edge 或 Chrome'}）  配置：${cfg.BROWSER_CFG_FILE}`);
   console.log(`输出：${cfg.STATE_FILE}`);
   console.log(`      ${cfg.FEED_FILE}`);
   console.log(`      ${cfg.DRAMA_FEED_FILE}`);
@@ -55,7 +60,7 @@ async function main() {
     return;
   }
 
-  // 短剧来源：跟抖音不是同一条链路，不拉 9222 的 Edge，直接跑短剧采集循环
+  // 短剧来源：跟抖音不是同一条链路，不拉 9222 的抓弹幕浏览器，直接跑短剧采集循环
   // （不依赖 --ui，双击 bin\弹幕叠加.bat 也能用）
   if (runtime.sourceCfg.source !== 'douyin') {
     state.phase = 'idle';

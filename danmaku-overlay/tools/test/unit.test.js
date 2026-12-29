@@ -4,7 +4,8 @@
 //
 // 只测不碰网络/浏览器的确定性逻辑：
 //   parse-drama 的归一化与响应解析、config 的夹紧/档位、rooms 的输入归一、
-//   protobuf 的基础遍历、http-utils.readBody 的 413/解析、api 的 Host/Origin 校验。
+//   protobuf 的基础遍历、http-utils.readBody 的 413/解析、api 的 Host/Origin 校验、
+//   浏览器配置回退与解析（注入 exists 模拟安装位置，不依赖本机装没装浏览器）。
 // 运行时数据指向系统临时目录，退出时删除，不碰生产 runtime/。
 
 const os = require('os');
@@ -163,6 +164,145 @@ test('config: overlay gpuAdapter 默认 auto、只认 auto/discrete/integrated',
   // 旧配置文件没有 gpuAdapter 字段时保持 auto，不破坏既有行为
   fs.writeFileSync(f, JSON.stringify({ renderer: 'gpu' }), 'utf8');
   assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'auto');
+  fs.rmSync(f, { force: true });
+});
+
+// ------------------------------ 抓弹幕浏览器配置与解析（browser-config.json） ------------------------------
+// 解析结果全靠注入的 exists 模拟，不依赖本机装没装 Edge/Chrome
+
+test('config: browserCandidates 按类型过滤，auto 时 Edge 优先再 Chrome', () => {
+  const edge = cfg.browserCandidates('edge');
+  const chrome = cfg.browserCandidates('chrome');
+  const auto = cfg.browserCandidates('auto');
+  assert.equal(edge.length, 2);
+  assert.ok(edge.every((p) => /msedge\.exe$/i.test(p)));
+  assert.equal(chrome.length, 2);
+  assert.ok(chrome.every((p) => /chrome\.exe$/i.test(p)));
+  // auto = Edge 两个位置在前，Chrome 两个位置在后；旧导出 BROWSERS 与 auto 同序
+  assert.deepEqual(auto, edge.concat(chrome));
+  assert.deepEqual(cfg.BROWSERS, auto);
+  // 非法/缺失类型一律按 auto
+  assert.deepEqual(cfg.browserCandidates('firefox'), auto);
+  assert.deepEqual(cfg.browserCandidates(undefined), auto);
+});
+
+test('config: resolveBrowser 注入 exists 解析（Edge 优先 / 类型过滤 / 显式 exe 优先 / 找不到返回 null）', () => {
+  const edgeExe = cfg.BROWSER_PATHS.edge[1];
+  const chromeExe = cfg.BROWSER_PATHS.chrome[0];
+  const custom = 'D:\\Tools\\MyBrowser\\msedge.exe';
+  // 第一次命中的路径就是结果；记录探测顺序
+  const spy = (present) => {
+    const tried = [];
+    const fn = (p) => { tried.push(p); return present.includes(p); };
+    return { fn, tried };
+  };
+
+  // auto 下 Edge 和 Chrome 都装了 → Edge 优先，且只探测到 Edge 就停
+  let s = spy([edgeExe, chromeExe]);
+  let r = cfg.resolveBrowser({ type: 'auto', exe: '' }, s.fn);
+  assert.equal(r.type, 'edge');
+  assert.equal(r.exe, edgeExe);
+  assert.deepEqual(s.tried, [cfg.BROWSER_PATHS.edge[0], edgeExe]);
+
+  // auto 下只有 Chrome → 回落到 Chrome
+  s = spy([chromeExe]);
+  r = cfg.resolveBrowser({ type: 'auto', exe: '' }, s.fn);
+  assert.equal(r.type, 'chrome');
+  assert.equal(r.exe, chromeExe);
+  // 两个 Edge 位置都没命中，第三个（Chrome 第一个位置）命中就停
+  assert.equal(s.tried.length, 3);
+
+  // type=chrome 只探 Chrome 候选，即使 Edge 存在也不选
+  s = spy([edgeExe, chromeExe]);
+  r = cfg.resolveBrowser({ type: 'chrome', exe: '' }, s.fn);
+  assert.equal(r.type, 'chrome');
+  assert.equal(r.exe, chromeExe);
+  assert.ok(s.tried.every((p) => /chrome\.exe$/i.test(p)));
+
+  // type=edge 只探 Edge 候选：Edge 没装 → null，不会偷偷用 Chrome
+  s = spy([chromeExe]);
+  r = cfg.resolveBrowser({ type: 'edge', exe: '' }, s.fn);
+  assert.equal(r.type, null);
+  assert.equal(r.exe, '');
+  assert.ok(s.tried.every((p) => /msedge\.exe$/i.test(p)));
+
+  // 显式 exe 存在 → 排第一直接用，类型按文件名判定；探测一次就停
+  s = spy([custom, edgeExe]);
+  r = cfg.resolveBrowser({ type: 'edge', exe: custom }, s.fn);
+  assert.equal(r.exe, custom);
+  assert.equal(r.type, 'edge');
+  assert.equal(r.candidates[0], custom);
+  assert.deepEqual(s.tried, [custom]);
+  r = cfg.resolveBrowser({ type: 'auto', exe: 'D:\\x\\chrome.exe' }, spy(['D:\\x\\chrome.exe']).fn);
+  assert.equal(r.type, 'chrome');
+  assert.equal(r.exe, 'D:\\x\\chrome.exe');
+
+  // 显式 exe 不存在 → 回退到 type 的候选（不直接判死）；custom 是 msedge.exe 但没装，结果按 chrome 候选走
+  s = spy([chromeExe]);
+  r = cfg.resolveBrowser({ type: 'chrome', exe: custom }, s.fn);
+  assert.equal(r.type, 'chrome');
+  assert.equal(r.exe, chromeExe);
+  assert.equal(s.tried[0], custom);
+
+  // 全都不存在 → type:null / exe:''，但候选仍列出便于报错/排查
+  const none = () => false;
+  r = cfg.resolveBrowser({ type: 'auto', exe: '' }, none);
+  assert.equal(r.type, null);
+  assert.equal(r.exe, '');
+  assert.equal(r.candidates.length, 4);
+  assert.equal(cfg.resolveBrowser({ type: 'chrome', exe: 'D:\\no\\chrome.exe' }, none).type, null);
+  // 缺参数不抛
+  assert.equal(cfg.resolveBrowser(null, none).type, null);
+  assert.equal(cfg.resolveBrowser(undefined, none).type, null);
+});
+
+test('config: profileDir 按类型与端口命名，在 ROOT 下', () => {
+  assert.equal(cfg.profileDir('edge', 9222), path.join(cfg.ROOT, 'edge-profile-9222'));
+  assert.equal(cfg.profileDir('chrome', 9222), path.join(cfg.ROOT, 'chrome-profile-9222'));
+  assert.equal(cfg.profileDir('chrome', 9333), path.join(cfg.ROOT, 'chrome-profile-9333'));
+  // 旧导出 PROFILE 仍是 edge-profile-<PORT>，老登录态位置不变
+  assert.equal(cfg.PROFILE, cfg.profileDir('edge', cfg.PORT));
+  // 类型缺失/未知按 edge 算，端口无效回退 cfg.PORT
+  assert.equal(cfg.profileDir('', 9222), cfg.profileDir('edge', 9222));
+  assert.equal(cfg.profileDir(null, 9222), cfg.profileDir('edge', 9222));
+  assert.equal(cfg.profileDir('chrome', NaN), cfg.profileDir('chrome', cfg.PORT));
+});
+
+test('config: loadBrowserCfg 缺文件 / 坏 JSON / 非法值回退默认，不写回文件', () => {
+  const f = cfg.BROWSER_CFG_FILE;
+  assert.ok(f.startsWith(TMP_RUNTIME)); // 单测只写临时 --runtime，不碰生产 runtime/
+  try { fs.rmSync(f, { force: true }); } catch {}
+
+  // 文件缺失 → 默认全 auto
+  const def = { type: 'auto', exe: '', uiType: 'auto', uiExe: '' };
+  assert.deepEqual(cfg.loadBrowserCfg(), def);
+  assert.equal(fs.existsSync(f), false); // 读不到也不创建
+
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+
+  // 坏 JSON → 默认，且不写回（文件内容保持原样）
+  fs.writeFileSync(f, '{ not json', 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), def);
+  assert.equal(fs.readFileSync(f, 'utf8'), '{ not json');
+
+  // 合法值全部生效
+  fs.writeFileSync(f, JSON.stringify({ type: 'chrome', exe: ' D:\\c\\chrome.exe ', uiType: 'edge', uiExe: 'C:\\e\\msedge.exe' }), 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), { type: 'chrome', exe: 'D:\\c\\chrome.exe', uiType: 'edge', uiExe: 'C:\\e\\msedge.exe' });
+
+  // type / uiType 越界 → 只回退该字段为 auto，其余合法字段保留，不改写文件
+  const bogus = JSON.stringify({ type: 'firefox', exe: 'D:\\c\\chrome.exe', uiType: 123, uiExe: 'x' });
+  fs.writeFileSync(f, bogus, 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), { type: 'auto', exe: 'D:\\c\\chrome.exe', uiType: 'auto', uiExe: 'x' });
+  assert.equal(fs.readFileSync(f, 'utf8'), bogus);
+
+  // exe 非字符串 → 回退空串；顶层不是对象（数组/null/数字）→ 默认
+  fs.writeFileSync(f, JSON.stringify({ type: 'edge', exe: 123, uiType: 'chrome' }), 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), { type: 'edge', exe: '', uiType: 'chrome', uiExe: '' });
+  fs.writeFileSync(f, JSON.stringify(['chrome']), 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), def);
+  fs.writeFileSync(f, 'null', 'utf8');
+  assert.deepEqual(cfg.loadBrowserCfg(), def);
+
   fs.rmSync(f, { force: true });
 });
 

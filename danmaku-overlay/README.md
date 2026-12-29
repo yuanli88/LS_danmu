@@ -120,6 +120,10 @@ danmaku-overlay/
 `rooms.json`（常用直播间）、
 `source-config.json`（当前来源 `{"source":"douyin"|"drama"}`，默认 `douyin`）、
 `drama-config.json`（短剧过滤：`{cooldown, scope, dedup, earlyMs}`）、
+`browser-config.json`（抓弹幕浏览器与面板小窗浏览器：`{type, exe, uiType, uiExe}`，默认 `{"type":"auto","exe":"","uiType":"auto","uiExe":""}`；
+`type`/`uiType` 取 `auto`（Edge 优先，没有 Edge 用 Chrome）/`edge`/`chrome`，`exe`/`uiExe` 填绝对路径时直接用它、覆盖类型探测；
+文件缺失/坏 JSON/非法值一律回退默认且不改写文件；改完重启控制端生效；`/api/state` 返回当前解析结果 `browserType`（`edge`/`chrome`/`null`）与 `browserExe`，
+控制中心总览「快捷操作」卡只读显示「浏览器：Edge / Chrome / 未找到」；profile 按类型分目录 `edge-profile-<端口>` / `chrome-profile-<端口>`，互不覆盖登录态，老 `edge-profile-9222` 原样保留、Chrome 首次需重新扫码登录）、
 `lossless-config.json`（小黄鸭手动保存的路径 `{"exe":"..."}`，没有则全自动检测）。
 
 弹幕来源：
@@ -290,8 +294,8 @@ danmaku-overlay/
 控制中心「总览」页的「常用直播间」卡收藏常看的主播（仅抖音来源显示），点条目就在**抓弹幕浏览器里原地切房**，不新开窗口/标签。
 收藏落盘 `runtime/rooms.json`（`{rooms:[{room, anchor, url, addedAt}]}`，最多 30 个，删掉文件即清空）。
 
-**为什么不能用普通 `<a href>`**：面板自己跑在 `ui-profile` 的 Edge `--app` 窗口里，和抓弹幕用的调试浏览器
-（`edge-profile-9222`，端口 9222）不是同一个实例。普通链接只会在面板浏览器里打开，或者把面板自己导航走
+**为什么不能用普通 `<a href>`**：面板自己跑在 `ui-profile` 的 Edge/Chrome `--app` 窗口里（`控制中心.bat`，可用 `DA_UI_BROWSER=edge|chrome` 或 `browser-config.json` 的 `uiType`/`uiExe` 选），和抓弹幕用的调试浏览器
+（`edge-profile-9222` 或 `chrome-profile-9222`，端口 9222，由 `browser-config.json` 的 `type`/`exe` 解析）不是同一个实例。普通链接只会在面板浏览器里打开，或者把面板自己导航走
 （触发 `pagehide` 一键退出），采集端根本看不到。
 
 实现：
@@ -339,7 +343,7 @@ npm run probe:memory                 # 长时间驻留内存探针（假时钟 4
 
 ## 换图标
 
-控制中心是 Edge 的 `--app` 窗口，**任务栏图标取自页面 favicon**（`/favicon.ico` → `app/assets/icon.ico`）。
+控制中心是 Edge（或 Chrome，取决于 `DA_UI_BROWSER` / `browser-config.json`）的 `--app` 窗口，**任务栏图标取自页面 favicon**（`/favicon.ico` → `app/assets/icon.ico`）。
 所以改图标不用碰浏览器，改 `control.html` 引用的那套文件就行。
 
 源文件两份：`icon.svg`（细节版，>=48px）和 `icon-small.svg`（小尺寸简化版，16/24/32px）。

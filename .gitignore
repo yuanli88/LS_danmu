@@ -2,7 +2,8 @@
 .workbuddy/
 
 # 独立浏览器实例：几百 MB，含登录态与 Cookie，不入库
-edge-profile-*/
+# 抓弹幕浏览器按类型各自一份 profile：Edge 的 edge-profile-<端口>/、Chrome 的 chrome-profile-<端口>/；面板小窗用 ui-profile/
+*-profile-*/
 ui-profile/
 
 # 运行期数据：状态快照与弹幕流，每次启动都会重建

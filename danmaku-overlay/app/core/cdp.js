@@ -70,26 +70,33 @@ async function hasDebug() {
   } catch { return false; }
 }
 
+// 启动抓弹幕浏览器。用哪个浏览器、用哪个 profile 目录都走 config 的解析结果：
+// Edge / Chrome 各自独立 profile（edge-profile-<port> / chrome-profile-<port>），登录态互不覆盖
 function launchBrowser(url) {
-  const exe = cfg.BROWSERS.find((p) => fs.existsSync(p));
-  if (!exe) throw new Error('没找到 Edge 或 Chrome');
-  fs.mkdirSync(cfg.PROFILE, { recursive: true });
+  const bcfg = cfg.loadBrowserCfg();
+  const b = cfg.resolveBrowser(bcfg, fs.existsSync);
+  if (!b.exe) {
+    throw new Error(`没找到可用的 Edge 或 Chrome（配置 type=${bcfg.type}${bcfg.exe ? '，exe=' + bcfg.exe : ''}，都试过了）`);
+  }
+  const profile = cfg.profileDir(b.type, cfg.PORT);
+  fs.mkdirSync(profile, { recursive: true });
   const argv = [
     `--remote-debugging-port=${cfg.PORT}`,
     '--remote-allow-origins=*',
-    `--user-data-dir=${cfg.PROFILE}`,
+    `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
-    '--disable-features=msEdgeFirstRunFeature,msEdgeFirstRunExperience,msImplicitSignin',
-    url || cfg.LIVE_URL,
   ];
-  spawn(exe, argv, { detached: true, stdio: 'ignore' }).unref();
+  // Edge 专属开关（首次运行引导 / 静默登录）只在 Edge 下传，Chrome 不认这些特性名
+  if (b.type === 'edge') argv.push(...cfg.EDGE_ONLY_FLAGS);
+  argv.push(url || cfg.LIVE_URL);
+  spawn(b.exe, argv, { detached: true, stdio: 'ignore' }).unref();
 }
 
 // 在抓弹幕浏览器里打开指定地址（常用直播间快速链接走这里，不能普通 <a> 跳转——
-// 面板自己跑在 ui-profile 的 Edge app 里，跟抓弹幕用的调试浏览器不是同一个实例）：
+// 面板自己跑在 ui-profile 的面板浏览器（--app 小窗）里，跟抓弹幕用的调试浏览器不是同一个实例）：
 //   - 浏览器没开：直接以目标地址启动，不先开首页再跳，也不闪一下推荐间
 //   - 浏览器已开：复用采集端当前连着的那页（优先 preferPageId），没有就挑当前可见的
 //     抖音页，原地 Page.navigate；不开新窗口/新标签，采集连接跟着同一个 target 走

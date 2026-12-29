@@ -69,9 +69,21 @@ function sendAsset(res, name) {
   res.end(body);
 }
 
+// 当前生效的抓弹幕浏览器：只读解析 runtime/browser-config.json（小文件，每次 /api/state 现读即可），
+// 与 cdp.launchBrowser 同源（cfg.resolveBrowser）。解析异常不抛错，回退 null / ''；不写文件、不启动浏览器
+function currentBrowser() {
+  try {
+    const b = cfg.resolveBrowser(cfg.loadBrowserCfg(), fs.existsSync);
+    return { type: b.type || null, exe: b.exe || '' };
+  } catch {
+    return { type: null, exe: '' };
+  }
+}
+
 async function snapshot() {
   const src = runtime.sourceCfg.source;
   const isDrama = src === 'drama';
+  const curBrowser = currentBrowser();
   return {
     state: require('../core/state').state,
     active: runtime.active,
@@ -81,6 +93,8 @@ async function snapshot() {
     source: src,
     sources: cfg.SOURCES.map((s) => ({ key: s, name: cfg.SOURCE_NAMES[s] })),
     browser: await cdp.hasDebug(),
+    browserType: curBrowser.type,
+    browserExe: curBrowser.exe,
     dramaPort: await cdp.hasDebugOn(cfg.DRAMA_PORT),
     drama: isDrama ? {
       port: cfg.DRAMA_PORT,

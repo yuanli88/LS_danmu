@@ -68,11 +68,23 @@ git clone https://github.com/yuanli88/DY-LS-Dan_mu.git
 | ------- | --------------------------------------------------------- |
 | 系统      | Windows 10 / 11                                           |
 | Node.js | 22+（用到全局 `fetch` 与 `WebSocket`）                           |
-| 浏览器     | Edge 或 Chrome（采集走调试端口 9222）；控制面板优先用 Edge `--app` 小窗，没有 Edge 时退回默认浏览器 |
+| 浏览器     | Edge 或 Chrome（采集走调试端口 9222）；可用 `danmaku-overlay/runtime/browser-config.json` 指定 Edge/Chrome（默认 Edge 优先）；面板小窗可用环境变量 `DA_UI_BROWSER=edge/chrome` 切换（默认优先 Edge `--app`，都没有时退回默认浏览器）；Chrome 首次需扫码登录 |
 | 短剧调试端口  | 9223（WebView2，由 `短剧播放器-调试.bat` 带起）                         |
 | 补帧      | 可选，任意工具都行，本工具不依赖它                                         |
 
 不需要 .NET SDK 或 Visual Studio，C# 渲染器由 PowerShell 现场编译。
+
+### 切换浏览器（Edge / Chrome）
+
+抓弹幕浏览器默认 Edge 优先（没装 Edge 才用 Chrome）。想固定用哪个，在 `danmaku-overlay/runtime/browser-config.json` 里写（文件不存在或写错一律按默认 `auto`，删掉文件就回默认，重启控制中心生效）：
+
+```json
+{ "type": "auto", "exe": "", "uiType": "auto", "uiExe": "" }
+```
+
+- `type`：抓弹幕浏览器，`auto`（默认）/ `edge` / `chrome`；`exe` 填绝对路径可直接指定浏览器主程序（覆盖 `type` 探测）。
+- `uiType` / `uiExe`：面板小窗（`--app`）用，语义同上；环境变量 `DA_UI_BROWSER=edge|chrome` 优先于它们。
+- profile 各自独立：Edge 用 `edge-profile-<端口>`（默认 `edge-profile-9222`），Chrome 用 `chrome-profile-<端口>`（默认 `chrome-profile-9222`）；老 `edge-profile-9222` 登录态原样保留，Chrome 首次打开需重新扫码登录，不迁移旧登录态。
 
 ## 已知限制
 

@@ -7,7 +7,7 @@
   采集端已经只走 WebSocket 弹幕流，不再读 DOM。这个脚本留着是为了排查：
   页面被小黄鸭盖住后 visibilityState 有没有变成 hidden（变了就可能被浏览器节流）。
 
-  实现上不问抖音协议、不抓包，只通过已有的 Edge 调试通道（CDP）读页面 DOM：
+  实现上不问抖音协议、不抓包，只通过已有的浏览器调试通道（CDP）读页面 DOM：
   给弹幕容器里每个新出现的节点打标记，只把没见过的吐出来。
 
   两种模式：
@@ -21,9 +21,8 @@
 
 const { spawn } = require('child_process');
 const fs = require('fs');
-const path = require('path');
+const cfg = require('../../app/core/config');
 
-const ROOT = path.join(__dirname, '..', '..');
 const args = process.argv.slice(2);
 const flag = (n) => args.includes('--' + n);
 const opt = (n, d) => {
@@ -33,8 +32,9 @@ const opt = (n, d) => {
   return v && !v.startsWith('--') ? v : d;
 };
 
+// 探测端口自己解析；浏览器类型与 profile 目录跟 config 同源（runtime/browser-config.json），
+// 但 profile 固定落在 ROOT 下，不受 config 的 --runtime 影响（probe 没有 --runtime 选项，这里只传自己的端口）
 const PORT = Number(opt('port', 9222));
-const PROFILE = path.join(ROOT, 'edge-profile-' + PORT);
 const MODE = flag('dump') ? 'dump' : 'watch';
 const SEL = opt('sel', '');
 const ROOM = opt('room', '');
@@ -42,13 +42,6 @@ const ROOM = opt('room', '');
 const C = { ok: '\x1b[32m', warn: '\x1b[33m', dim: '\x1b[90m', cy: '\x1b[36m', red: '\x1b[31m', rs: '\x1b[0m' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = () => new Date().toTimeString().slice(0, 8);
-
-const BROWSERS = [
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-];
 
 class Conn {
   constructor(url) {
@@ -108,22 +101,27 @@ async function hasDebug() {
   } catch { return false; }
 }
 
+// 与 cdp.launchBrowser 同源：浏览器解析和 Edge 专属开关都走 config，不在脚本里另抄一份候选列表
 function launch(url) {
-  const exe = BROWSERS.find((p) => fs.existsSync(p));
-  if (!exe) throw new Error('没找到 Edge 或 Chrome');
-  fs.mkdirSync(PROFILE, { recursive: true });
+  const bcfg = cfg.loadBrowserCfg();
+  const b = cfg.resolveBrowser(bcfg, fs.existsSync);
+  if (!b.exe) {
+    throw new Error(`没找到可用的 Edge 或 Chrome（配置 type=${bcfg.type}${bcfg.exe ? '，exe=' + bcfg.exe : ''}，都试过了）`);
+  }
+  const profile = cfg.profileDir(b.type, PORT);
+  fs.mkdirSync(profile, { recursive: true });
   const argv = [
     `--remote-debugging-port=${PORT}`,
     '--remote-allow-origins=*',
-    `--user-data-dir=${PROFILE}`,
+    `--user-data-dir=${profile}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
-    '--disable-features=msEdgeFirstRunExperience,msImplicitSignin',
   ];
+  if (b.type === 'edge') argv.push(...cfg.EDGE_ONLY_FLAGS);
   if (url) argv.push(url);
-  spawn(exe, argv, { detached: true, stdio: 'ignore' }).unref();
+  spawn(b.exe, argv, { detached: true, stdio: 'ignore' }).unref();
 }
 
 async function waitDebug(ms) {
@@ -233,7 +231,7 @@ async function pickPage() {
 
 async function main() {
   console.log(`${C.cy}probe-danmaku - 弹幕读取验证${C.rs}`);
-  console.log(`${C.dim}走 Edge 调试通道读 DOM，不碰抖音协议${C.rs}`);
+  console.log(`${C.dim}走浏览器调试通道读 DOM，不碰抖音协议${C.rs}`);
   console.log('');
 
   if (!(await hasDebug())) {
