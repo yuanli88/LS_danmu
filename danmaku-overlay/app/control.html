@@ -211,9 +211,11 @@
   input[type=text]::placeholder{color:var(--placeholder); opacity:1}
 
   .kwlist{display:flex; flex-direction:column; gap:8px; margin-top:12px}
+  /* 卡片内部不再描边：外层 section.card 是唯一的边框，内嵌块（指标 / 关键词行 / 直播间行 / 日志区 / 漏斗）
+     只用 --panel-2 底色做凹陷分层，避免边框套边框。可交互控件（按钮、输入框、chip）仍保留轮廓线保证可辨识。 */
   .kw{
     display:flex; align-items:center; gap:10px;
-    background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:6px 6px 6px 12px;
+    background:var(--panel-2); border:0; border-radius:8px; padding:7px 7px 7px 13px;
   }
   .kw .name{font-weight:600; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .kw .cnt{font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; flex:none}
@@ -230,7 +232,7 @@
   .roomlist{display:flex; flex-direction:column; gap:8px; margin-top:12px}
   .room{
     display:flex; align-items:center; gap:8px;
-    background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:6px 8px 6px 6px;
+    background:var(--panel-2); border:0; border-radius:8px; padding:7px 9px 7px 7px;
   }
   .room .go{
     flex:1; min-width:0; display:flex; align-items:baseline; gap:10px; text-align:left;
@@ -246,7 +248,7 @@
 
   /* 指标卡：三张主指标，数值用正文色，青色只给选中/主操作/焦点/命中 */
   .metrics{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px}
-  .metric{background:var(--panel-2); border:1px solid var(--line); border-radius:10px; padding:14px 16px; min-width:0}
+  .metric{background:var(--panel-2); border:0; border-radius:10px; padding:15px 17px; min-width:0}
   .metric .m-k{color:var(--dim); font-size:12px; line-height:18px; margin-bottom:2px}
   .metric .m-v{font-size:29px; line-height:36px; font-weight:500; font-variant-numeric:tabular-nums;
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
@@ -270,7 +272,7 @@
   .funnel .f-num{color:var(--text); font-weight:500; font-size:14px}
   .funnel .f-pct{color:var(--dim)}
   .funnel .f-loss{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
-  .funnel .f-chip{background:var(--panel-2); border:1px solid var(--line); border-radius:6px; padding:1px 7px; color:var(--dim)}
+  .funnel .f-chip{background:var(--panel-2); border:0; border-radius:6px; padding:2px 8px; color:var(--dim)}
   .funnel .f-chip b{color:var(--warn); font-weight:500}
   .funnel .f-loss.low .f-chip b{color:var(--danger-text)}
   .funnel.low .f-num{color:var(--warn)}
@@ -299,7 +301,7 @@
   pre{
     margin:0; flex:1; overflow:auto; white-space:pre-wrap; word-break:break-all;
     font-family:Consolas,"Cascadia Mono",monospace; font-size:12px; line-height:1.6;
-    color:var(--log-text); background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:12px;
+    color:var(--log-text); background:var(--panel-2); border:0; border-radius:8px; padding:13px;
     user-select:text;
   }
   .log-line{display:block}
