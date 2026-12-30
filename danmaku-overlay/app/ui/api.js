@@ -43,8 +43,8 @@ function webmanifest() {
     start_url: '/',
     scope: '/',
     display: 'standalone',
-    background_color: '#0b0d10',
-    theme_color: '#0b0d10',
+    background_color: '#101012',
+    theme_color: '#101012',
     icons: [icon(192, 'any'), icon(256, 'any'), icon(512, 'any')],
   };
 }

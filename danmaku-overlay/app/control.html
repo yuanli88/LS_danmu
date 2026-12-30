@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>弹幕控制中心</title>
-<meta name="theme-color" content="#0b0d10">
+<meta name="theme-color" content="#101012">
 <!-- 任务栏/窗口图标：Edge 的 --app 窗口取的就是这一套，换图标只改 assets/ 下的文件 -->
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/icon-32.png">
@@ -11,58 +11,115 @@
 <link rel="apple-touch-icon" href="/assets/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <script>
-// 主题要在样式之前定下来，否则刷新时先按夜间画一帧再翻成白天（闪一下）。
-// 没选过就用夜间（和改版前一致，不跟系统亮暗走，免得一升级就变白底）；
-// 选过就记在本机 ui-profile 的 localStorage 里，下次开面板还是上次那套。
+// 外观要在样式之前定下来，否则刷新时先按默认配色画一帧再翻成上次选的（闪一下）。
+// 三组偏好都记在本机 ui-profile 的 localStorage 里：dyget-theme（light|dark）、
+// dyget-shade（black|gray|pure，仅深色生效）、dyget-accent（强调色预设 id）；
+// 没选过就用 深色 / black / 弹幕青，不跟系统亮暗走。
 (function () {
-  var t = null;
-  try { t = localStorage.getItem('dyget-theme'); } catch (e) {}
+  var t = null, s = null, a = null;
+  try {
+    t = localStorage.getItem('dyget-theme');
+    s = localStorage.getItem('dyget-shade');
+    a = localStorage.getItem('dyget-accent');
+  } catch (e) {}
   if (t !== 'light' && t !== 'dark') t = 'dark';
-  document.documentElement.setAttribute('data-theme', t);
+  if (s !== 'black' && s !== 'gray' && s !== 'pure') s = 'black';
+  if (['cyan', 'blue', 'indigo', 'purple', 'pink', 'red', 'amber', 'green', 'teal', 'graphite'].indexOf(a) < 0) a = 'cyan';
+  var root = document.documentElement;
+  root.setAttribute('data-theme', t);
+  root.setAttribute('data-shade', s);
+  root.setAttribute('data-accent', a);
+  var tc = t === 'light' ? '#f3f3f3' : s === 'gray' ? '#1c1c1c' : s === 'pure' ? '#000000' : '#101012';
   var m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.setAttribute('content', t === 'light' ? '#f4f6f9' : '#0b0d10');
+  if (m) m.setAttribute('content', tc);
 })();
 </script>
 <style>
-  /* 主题令牌：默认（夜间）是深色，html[data-theme="light"] 整组覆盖成白天。
-     所有颜色都走变量，切主题只换变量、不换规则；两套配色都按 WCAG 2.2 AA 实算过。 */
+  /* 主题令牌：默认深色（data-shade 缺省等价 black），html[data-theme="light"] 整组覆盖成浅色；
+     深灰 / 纯黑只在 data-theme="dark" 下按需覆盖差异令牌，切到浅色时这些选择器不匹配。
+     配色参考 Arke 体系：中性灰阶（#101012 / #18191b / #222326）配单一 signal 强调色，danger / ok / warn 各自独立。
+     所有颜色都走变量，切主题 / 换强调色只换变量、不换规则；各套配色都按 WCAG 2.2 AA 实算过。 */
   :root{
     color-scheme:dark;
-    --bg:#0b0d10; --panel:#14171c; --panel-2:#0e1116; --line:#232830;
+    --bg:#101012; --panel:#18191b; --panel-2:#141517; --line:rgba(205,208,213,.08);
     /* 交互控件轮廓提到 3:1（WCAG 1.4.11），装饰性分隔线仍用 --line */
-    --line-control:#545f6e; --line-hover:#5a6675;
-    --text:#e8ecf1; --dim:#8b95a3; --placeholder:#8a94a3;
-    --cyan:#25f4ee; --pink:#fe2c55; --danger-text:#ff5c7a;
-    --ok:#3ddc84; --warn:#ffb020;
-    /* 表面与状态色（原来写死的几个值）：按钮悬停、主操作/选中、危险、滑块轨道、日志正文、断线横幅、toast */
-    --surface-hover:#1a1e25; --surface-sel:#10201f; --surface-sel-hover:#122725; --edge-sel:#2a7f7c;
-    /* 主操作「开始/停止抓弹幕」两态实心块：未运行=实心青，运行中=实心红（红=停止） */
-    --btn-go-bg:#25f4ee; --btn-go-fg:#04211f; --btn-go-hover:#5ff7f2;
-    --btn-stop-bg:#d81f43; --btn-stop-fg:#ffffff; --btn-stop-hover:#e0244a;
-    --surface-danger:#1e1216; --edge-danger:#6b2a37;
-    --track:#2c333d; --log-text:#b6c0cd;
-    --banner-bg:#231a10; --banner-line:#5a4320;
-    --toast-bg:#1b2027; --toast-hover:#2a3038;
-    --topbar-bg:rgba(11,13,16,.96);
-    --shadow-card:0 1px 2px rgba(0,0,0,.35);
+    --line-control:#73767b; --line-hover:#9a9da2;
+    --text:#cdd0d5; --dim:#a3a6aa; --placeholder:#818387;
+    /* 语义色：--signal 是唯一强调色（旧名 --cyan 作别名），跟随 data-accent；--danger 统一管危险（旧名 --danger-text / --pink 作别名） */
+    --signal:var(--acc-dark,#25f4ee); --cyan:var(--signal); --on-signal:var(--acc-on-dark,#04211f);
+    --danger:#f07a8c; --danger-text:var(--danger); --pink:var(--danger);
+    --ok:#6ccb5f; --warn:#f2c661;
+    /* 表面与状态色：选中面 / 主按钮悬停由 --signal 经 color-mix 派生，换强调色或深色档位自动跟随；危险/成功/警告色不跟强调色变 */
+    --surface-hover:rgba(205,208,213,.045);
+    --surface-sel:color-mix(in srgb, var(--signal) 10%, var(--panel));
+    --surface-sel-hover:color-mix(in srgb, var(--signal) 15%, var(--panel));
+    --edge-sel:color-mix(in srgb, var(--signal) 55%, var(--panel));
+    /* 主操作「开始/停止抓弹幕」两态实心块：未运行=实心 signal，运行中=实心红（红=停止） */
+    --btn-go-bg:var(--signal); --btn-go-fg:var(--on-signal);
+    --btn-go-hover:color-mix(in srgb, var(--signal) 86%, #ffffff);
+    --btn-stop-bg:#d13438; --btn-stop-fg:#ffffff; --btn-stop-hover:#bb2f33;
+    --surface-danger:#331e20; --edge-danger:rgba(240,122,140,.42);
+    --track:#2b2d30; --log-text:#b7babe;
+    --banner-bg:#2a271f; --banner-line:#6e5a30;
+    --toast-bg:#222326; --toast-hover:#2c2d30;
+    --topbar-bg:rgba(16,16,18,.96);
+    --shadow-card:0 1px 2px rgba(0,0,0,.4);
     --r-card:12px; --r-ctl:8px;
   }
   html[data-theme="light"]{
     color-scheme:light;
-    --bg:#f4f6f9; --panel:#ffffff; --panel-2:#f1f4f8; --line:#d8dfe8;
-    --line-control:#6e7b8c; --line-hover:#3f4b5b;
-    --text:#151a21; --dim:#596472; --placeholder:#5c6878;
-    --cyan:#0a6b66; --pink:#c81e3f; --danger-text:#c0203c;
-    --ok:#127a48; --warn:#8a5600;
-    --surface-hover:#edf1f6; --surface-sel:#e2f5f3; --surface-sel-hover:#d7efec; --edge-sel:#0b746e;
-    --btn-go-bg:#0b746e; --btn-go-fg:#ffffff; --btn-go-hover:#0a6660;
-    --btn-stop-bg:#c81e3f; --btn-stop-fg:#ffffff; --btn-stop-hover:#b01a37;
-    --surface-danger:#fdeef1; --edge-danger:#c81e3f;
-    --track:#c6ced9; --log-text:#2a3340;
-    --banner-bg:#fff5e3; --banner-line:#e8b96a;
-    --toast-bg:#ffffff; --toast-hover:#eef2f6;
-    --topbar-bg:rgba(244,246,249,.96);
-    --shadow-card:0 1px 2px rgba(20,30,45,.08);
+    --bg:#f3f3f3; --panel:#fbfbfb; --panel-2:#f0f0f0; --line:rgba(27,27,27,.10);
+    --line-control:#6b6b6b; --line-hover:#3f3f3f;
+    --text:#1b1b1b; --dim:#4c4c4c; --placeholder:#6e6e6e;
+    --signal:var(--acc-light,#0b6e69); --on-signal:var(--acc-on-light,#ffffff);
+    --danger:#c4314b;
+    --ok:#107c10; --warn:#875000;
+    --surface-hover:rgba(27,27,27,.045);
+    --surface-sel:color-mix(in srgb, var(--signal) 12%, var(--panel));
+    --surface-sel-hover:color-mix(in srgb, var(--signal) 17%, var(--panel));
+    --edge-sel:var(--signal);
+    --btn-go-bg:var(--signal); --btn-go-fg:var(--on-signal);
+    --btn-go-hover:color-mix(in srgb, var(--signal) 88%, #000000);
+    --btn-stop-bg:#c4314b; --btn-stop-fg:#ffffff; --btn-stop-hover:#ad2a41;
+    --surface-danger:#fde7e9; --edge-danger:#c4314b;
+    --track:#d5d5d5; --log-text:#2a2a2a;
+    --banner-bg:#fbf3e0; --banner-line:#d8b064;
+    --toast-bg:#ffffff; --toast-hover:#f0f0f0;
+    --topbar-bg:rgba(243,243,243,.96);
+    --shadow-card:0 1px 2px rgba(0,0,0,.10);
+  }
+  /* 强调色预设（data-accent）：--acc-dark / --acc-light 由预设 hex 在 OKLCH 里调 L 自动校正后固化——
+     深色值对最浅的深色面板 #272727 ≥4.5:1（因此对 #18191b / #000 也达标）且 L≤0.75，浅色值对 #fbfbfb ≥4.5:1；
+     预设本身已达标则保留原值。--acc-on-* 在 #04211f 与 #ffffff 中取对 --acc-* 对比更高且 ≥4.5:1 的那个。
+     默认 cyan 是弹幕青（深 #25f4ee / 浅 #0b6e69）；data-accent 缺失或非法时走上面 :root / light 的回退值。 */
+  html[data-accent="cyan"]{--acc-dark:#25f4ee;--acc-on-dark:#04211f;--acc-light:#0b6e69;--acc-on-light:#ffffff}
+  html[data-accent="blue"]{--acc-dark:#2c90ee;--acc-on-dark:#04211f;--acc-light:#0076d0;--acc-on-light:#ffffff}
+  html[data-accent="indigo"]{--acc-dark:#7b83ef;--acc-on-dark:#04211f;--acc-light:#5b5fc7;--acc-on-light:#ffffff}
+  html[data-accent="purple"]{--acc-dark:#af70ea;--acc-on-dark:#04211f;--acc-light:#8e4ec6;--acc-on-light:#ffffff}
+  html[data-accent="pink"]{--acc-dark:#f14ea0;--acc-on-dark:#04211f;--acc-light:#d22f87;--acc-on-light:#ffffff}
+  html[data-accent="red"]{--acc-dark:#f45754;--acc-on-dark:#04211f;--acc-light:#d13438;--acc-on-light:#ffffff}
+  html[data-accent="amber"]{--acc-dark:#c47e12;--acc-on-dark:#04211f;--acc-light:#a36700;--acc-on-light:#ffffff}
+  html[data-accent="green"]{--acc-dark:#45a04e;--acc-on-dark:#04211f;--acc-light:#278535;--acc-on-light:#ffffff}
+  html[data-accent="teal"]{--acc-dark:#2d9c9b;--acc-on-dark:#04211f;--acc-light:#008182;--acc-on-light:#ffffff}
+  html[data-accent="graphite"]{--acc-dark:#809095;--acc-on-dark:#04211f;--acc-light:#67777c;--acc-on-light:#ffffff}
+  /* 深色档位（仅 data-theme="dark" 生效；未列出的令牌继承 :root，--surface-sel / --edge-sel / --btn-go-* 等派生色自动跟随 --panel / --signal） */
+  html[data-theme="dark"][data-shade="gray"]{
+    --bg:#1c1c1c; --panel:#272727; --panel-2:#212121; --line:rgba(243,243,243,.09);
+    --line-control:#8a8a8a; --line-hover:#b5b5b5;
+    --text:#f3f3f3; --dim:#b3b3b3; --placeholder:#8f8f8f;
+    --surface-hover:rgba(243,243,243,.05);
+    --surface-danger:#442726; --edge-danger:rgba(240,122,140,.45);
+    --track:#3f3f3f; --log-text:#d0d0d0;
+    --banner-bg:#332918; --banner-line:#6e5a30;
+    --toast-bg:#353535; --toast-hover:#404040;
+    --topbar-bg:rgba(28,28,28,.96);
+  }
+  html[data-theme="dark"][data-shade="pure"]{
+    --bg:#000; --panel:#000; --panel-2:#0b0b0c; --line:rgba(205,208,213,.14);
+    --surface-hover:rgba(205,208,213,.07);
+    --toast-bg:#1a1b1e; --toast-hover:#242527;
+    --topbar-bg:rgba(0,0,0,.96);
+    --shadow-card:none;
   }
   *{box-sizing:border-box}
   .sr-only{
@@ -71,7 +128,7 @@
   }
   /* 键盘焦点统一青色外环；鼠标点击不出现 */
   :focus{outline:none}
-  :focus-visible{outline:2px solid var(--cyan); outline-offset:2px}
+  :focus-visible{outline:2px solid var(--signal); outline-offset:2px}
   @media (prefers-reduced-motion: reduce){
     *{transition-duration:.01ms !important; animation-duration:.01ms !important}
     button:active:not(:disabled){transform:none !important}
@@ -99,7 +156,7 @@
   .dot{width:9px;height:9px;border-radius:50%;background:var(--dim);display:inline-block;flex:none}
   .dot.on{background:var(--ok)}
   .dot.wait{background:transparent; border:2px solid var(--warn)}
-  .dot.err{background:var(--danger-text); border-radius:2px; transform:rotate(45deg)}
+  .dot.err{background:var(--danger); border-radius:2px; transform:rotate(45deg)}
   .phase{font-size:12px; color:var(--dim); min-width:0; overflow-wrap:anywhere}
   .phase.bad{color:var(--warn)}
   .uptime{margin-left:auto; font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap}
@@ -115,7 +172,7 @@
   }
   .nav-item::before{
     content:""; position:absolute; left:0; top:8px; bottom:8px; width:3px; border-radius:2px;
-    background:var(--cyan); opacity:0;
+    background:var(--signal); opacity:0;
   }
   .nav-item:hover:not(:disabled){background:var(--surface-hover); border-color:transparent}
   .nav-item[aria-current="page"]{background:var(--surface-sel); font-weight:600}
@@ -123,10 +180,10 @@
   .nav-item[aria-current="page"]::before{opacity:1}
   .nav-item:focus-visible{outline-offset:-2px}
 
-  /* 侧栏底部：弹幕来源 / 主题 / 一键全部退出 */
+  /* 侧栏底部：弹幕来源 / 主题 / 强调色 / 一键全部退出 */
   .side-foot{display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--line); padding-top:12px}
-  .src-group,.theme-group{display:flex; flex-direction:column; align-items:flex-start; gap:6px; min-width:0}
-  .src-group .k,.theme-group .k{color:var(--dim); font-size:12px; flex:none}
+  .src-group,.theme-group,.accent-group{display:flex; flex-direction:column; align-items:flex-start; gap:6px; min-width:0}
+  .src-group .k,.theme-group .k,.accent-group .k{color:var(--dim); font-size:12px; flex:none}
   .side-foot .chip{padding:5px 10px; font-size:12px}
   .side-foot #b-quit{width:100%; padding:8px 10px; font-size:12px}
 
@@ -166,7 +223,7 @@
   #b-start:hover:not(:disabled){border-color:transparent; background:var(--btn-go-hover)}
   #b-start.run{border-color:transparent; background:var(--btn-stop-bg); color:var(--btn-stop-fg)}
   #b-start.run:hover:not(:disabled){border-color:transparent; background:var(--btn-stop-hover)}
-  button.danger{border-color:var(--edge-danger); background:var(--surface-danger); color:var(--danger-text)}
+  button.danger{border-color:var(--edge-danger); background:var(--surface-danger); color:var(--danger)}
   button.ghost{background:transparent; border-color:transparent; color:var(--dim); font-weight:400}
   button.ghost:hover:not(:disabled){color:var(--text); border-color:var(--line-control); background:transparent}
 
@@ -178,19 +235,52 @@
   .room .del:focus-visible,.kw .del:focus-visible{outline-offset:-2px}
   .chips{display:flex; gap:6px; flex-wrap:wrap}
   .chip{padding:6px 12px; font-size:13px; font-weight:500; border-radius:8px}
-  .chip[aria-pressed="true"]{border-color:var(--edge-sel); background:var(--surface-sel); color:var(--cyan)}
+  .chip[aria-pressed="true"]{border-color:var(--edge-sel); background:var(--surface-sel); color:var(--signal)}
+
+  /* 侧栏主题色块（4 档）与强调色圆点（10 预设）：色块/对勾 + 外环双编码，选中态不只靠颜色区分。
+     色块内部的底 / 面板 / signal 点颜色是预览数据，用内联 style 写在元素上；其余尺寸样式走变量。 */
+  .theme-sw{display:flex; flex-wrap:wrap; gap:9px}
+  .accent-sw{display:flex; flex-wrap:wrap; gap:10px 9px}
+  .swatch{
+    position:relative; flex:none; width:28px; height:28px; padding:0; display:block;
+    border:1px solid var(--line-control); border-radius:6px; background:transparent;
+    overflow:hidden; cursor:pointer;
+  }
+  .sw-ground{position:absolute; inset:0; display:block}
+  .sw-panel{position:absolute; left:4px; right:4px; top:4px; bottom:10px; display:block; border-radius:3px}
+  .sw-dot{position:absolute; left:5px; bottom:4px; width:6px; height:6px; display:block; border-radius:50%}
+  .swatch::after{
+    content:""; position:absolute; left:50%; top:50%; width:6px; height:11px; display:none;
+    border:solid currentColor; border-width:0 2px 2px 0;
+    transform:translate(-50%,-60%) rotate(45deg);
+  }
+  .swatch[aria-pressed="true"]::after{display:block}
+  .accent-dot{
+    position:relative; flex:none; width:24px; height:24px; padding:0; display:block;
+    border:1px solid var(--line-control); border-radius:50%;
+    overflow:hidden; cursor:pointer;
+  }
+  .accent-dot::after{
+    content:""; position:absolute; left:50%; top:50%; width:5px; height:9px; display:none;
+    border:solid currentColor; border-width:0 2px 2px 0;
+    transform:translate(-50%,-58%) rotate(45deg);
+  }
+  .accent-dot[aria-pressed="true"]::after{display:block}
+  /* 选中外环用正文色（各档底上都清晰可辨）；键盘焦点环仍用 signal，规则放在后面，同优先级时覆盖选中环 */
+  .swatch[aria-pressed="true"],.accent-dot[aria-pressed="true"]{outline:2px solid var(--text); outline-offset:2px}
+  .swatch:focus-visible,.accent-dot:focus-visible{outline:2px solid var(--signal); outline-offset:3px}
   input[type=range]{
     flex:1; max-width:280px; min-width:120px; height:4px; appearance:none;
     background:var(--track); border-radius:2px; outline:none; cursor:pointer;
   }
   input[type=range]::-webkit-slider-thumb{
     appearance:none; width:18px; height:18px; border-radius:50%;
-    background:var(--cyan); border:0; cursor:pointer;
+    background:var(--signal); border:0; cursor:pointer;
     box-shadow:0 0 0 3px transparent;
   }
   input[type=range]:focus-visible{outline:none}
   input[type=range]:focus-visible::-webkit-slider-thumb{
-    box-shadow:0 0 0 3px var(--bg), 0 0 0 5px var(--cyan);
+    box-shadow:0 0 0 3px var(--bg), 0 0 0 5px var(--signal);
   }
   .num{color:var(--text); font-variant-numeric:tabular-nums; width:44px; font-size:14px; font-weight:500}
   #op-val{width:46px}
@@ -199,15 +289,15 @@
   .card-tips span{display:block}
 
   .chk{display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); cursor:pointer; user-select:none}
-  .chk input{width:15px; height:15px; margin:0; accent-color:var(--cyan); cursor:pointer}
+  .chk input{width:15px; height:15px; margin:0; accent-color:var(--signal); cursor:pointer}
 
   input[type=text]{
     flex:1; max-width:320px; font:inherit; color:var(--text);
     background:var(--panel-2); border:1px solid var(--line-control); border-radius:8px;
     padding:9px 12px; outline:none; transition:border-color .15s;
   }
-  input[type=text]:focus{border-color:var(--cyan)}
-  input[type=text]:focus-visible{outline:2px solid var(--cyan); outline-offset:2px}
+  input[type=text]:focus{border-color:var(--signal)}
+  input[type=text]:focus-visible{outline:2px solid var(--signal); outline-offset:2px}
   input[type=text]::placeholder{color:var(--placeholder); opacity:1}
 
   .kwlist{display:flex; flex-direction:column; gap:8px; margin-top:12px}
@@ -219,14 +309,14 @@
   }
   .kw .name{font-weight:600; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .kw .cnt{font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; flex:none}
-  .kw .cnt.hit{color:var(--cyan)}
+  .kw .cnt.hit{color:var(--signal)}
   .kw .last{flex:1; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .kw .del,.room .del{
     flex:none; min-width:24px; min-height:24px; display:inline-flex; align-items:center; justify-content:center;
     background:transparent; border:0; color:var(--dim); font:inherit; font-size:16px;
     line-height:1; padding:2px 6px; border-radius:6px; cursor:pointer;
   }
-  .kw .del:hover,.room .del:hover{color:var(--pink); background:var(--surface-danger)}
+  .kw .del:hover,.room .del:hover{color:var(--danger); background:var(--surface-danger)}
   .kf-empty{color:var(--dim); font-size:12px; margin-top:12px}
 
   .roomlist{display:flex; flex-direction:column; gap:8px; margin-top:12px}
@@ -240,7 +330,7 @@
   }
   .room .go:hover{background:var(--surface-hover); border-color:transparent}
   .room .go .nm{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .room .go.cur .nm{color:var(--cyan)}
+  .room .go.cur .nm{color:var(--signal)}
   .room .go .rid{flex:none; font-size:12px; font-weight:400; color:var(--dim); font-variant-numeric:tabular-nums}
 
   section.card{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-card); padding:20px 22px;
@@ -274,7 +364,7 @@
   .funnel .f-loss{display:flex; align-items:center; gap:6px; flex-wrap:wrap}
   .funnel .f-chip{background:var(--panel-2); border:0; border-radius:6px; padding:2px 8px; color:var(--dim)}
   .funnel .f-chip b{color:var(--warn); font-weight:500}
-  .funnel .f-loss.low .f-chip b{color:var(--danger-text)}
+  .funnel .f-loss.low .f-chip b{color:var(--danger)}
   .funnel.low .f-num{color:var(--warn)}
   .funnel .f-arrow{color:var(--dim)}
 
@@ -305,7 +395,7 @@
     user-select:text;
   }
   .log-line{display:block}
-  .err{color:var(--danger-text)}
+  .err{color:var(--danger)}
   .warn{color:var(--warn)}
   /* 来源切换：按整卡隐藏（抖音专属 / 短剧专属），不再逐行 hide */
   body.src-drama .only-dy{display:none !important}
@@ -334,7 +424,7 @@
     .nav-item{width:auto; height:36px; padding:0 12px; white-space:nowrap}
     .nav-item::before{top:6px; bottom:6px}
     .side-foot{order:3; flex:1 1 100%; flex-direction:row; flex-wrap:wrap; align-items:center; gap:8px 14px; border-top:0; padding-top:0}
-    .src-group,.theme-group{flex-direction:row; align-items:center; gap:6px}
+    .src-group,.theme-group,.accent-group{flex-direction:row; align-items:center; gap:6px}
     .side-foot #b-quit{width:auto; margin-left:auto}
     header.content-top{padding:12px 16px}
     #page-title{font-size:19px}
@@ -356,13 +446,13 @@
   #toast{
     position:fixed; left:50%; bottom:26px; transform:translateX(-50%);
     display:flex; align-items:center; gap:10px;
-    background:var(--toast-bg); border:1px solid var(--line-control); border-left:3px solid var(--cyan);
+    background:var(--toast-bg); border:1px solid var(--line-control); border-left:3px solid var(--signal);
     border-radius:8px; padding:10px 10px 10px 16px; font-size:13px; opacity:0; transition:opacity .2s;
     pointer-events:none; max-width:80%;
   }
   #toast.show{opacity:1; pointer-events:auto}
   #toast.ok{border-left-color:var(--ok)}
-  #toast.err{border-left-color:var(--danger-text)}
+  #toast.err{border-left-color:var(--danger)}
   #toast .t-msg{flex:1; min-width:0}
   #toast-close{
     flex:none; background:transparent; border:0; color:var(--dim); font-size:16px; line-height:1;
@@ -412,9 +502,34 @@
       </div>
       <div class="theme-group">
         <span class="k" id="theme-k">主题</span>
-        <div class="chips" id="theme-sw" role="group" aria-labelledby="theme-k">
-          <button class="chip" data-theme="light" aria-pressed="false" title="白天主题（浅色底）">白天</button>
-          <button class="chip" data-theme="dark" aria-pressed="false" title="夜间主题（深色底，默认）">夜间</button>
+        <div class="theme-sw" id="theme-sw" role="group" aria-labelledby="theme-k">
+          <button type="button" class="swatch" data-theme="light" data-shade="black" aria-pressed="false" aria-label="浅色主题" title="浅色（白天）">
+            <span class="sw-ground" style="background:#f3f3f3"><span class="sw-panel" style="background:#fbfbfb"></span><span class="sw-dot" style="background:#0b6e69"></span></span>
+          </button>
+          <button type="button" class="swatch" data-theme="dark" data-shade="black" aria-pressed="false" aria-label="深色主题" title="深色（默认）">
+            <span class="sw-ground" style="background:#101012"><span class="sw-panel" style="background:#18191b"></span><span class="sw-dot" style="background:#25f4ee"></span></span>
+          </button>
+          <button type="button" class="swatch" data-theme="dark" data-shade="gray" aria-pressed="false" aria-label="深灰主题" title="深灰">
+            <span class="sw-ground" style="background:#1c1c1c"><span class="sw-panel" style="background:#272727"></span><span class="sw-dot" style="background:#25f4ee"></span></span>
+          </button>
+          <button type="button" class="swatch" data-theme="dark" data-shade="pure" aria-pressed="false" aria-label="纯黑主题" title="纯黑（OLED）">
+            <span class="sw-ground" style="background:#000000"><span class="sw-panel" style="background:#0b0b0c"></span><span class="sw-dot" style="background:#25f4ee"></span></span>
+          </button>
+        </div>
+      </div>
+      <div class="accent-group">
+        <span class="k" id="accent-k">强调色</span>
+        <div class="chips accent-sw" id="accent-sw" role="group" aria-labelledby="accent-k">
+          <button type="button" class="accent-dot" data-accent="cyan" aria-pressed="true" aria-label="强调色：弹幕青" title="弹幕青" style="background:#25f4ee;color:#04211f"></button>
+          <button type="button" class="accent-dot" data-accent="blue" aria-pressed="false" aria-label="强调色：蓝" title="蓝" style="background:#0078d4;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="indigo" aria-pressed="false" aria-label="强调色：靛蓝" title="靛蓝" style="background:#5b5fc7;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="purple" aria-pressed="false" aria-label="强调色：紫" title="紫" style="background:#8e4ec6;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="pink" aria-pressed="false" aria-label="强调色：粉" title="粉" style="background:#d6338a;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="red" aria-pressed="false" aria-label="强调色：红" title="红" style="background:#d13438;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="amber" aria-pressed="false" aria-label="强调色：琥珀" title="琥珀" style="background:#c27c0e;color:#04211f"></button>
+          <button type="button" class="accent-dot" data-accent="green" aria-pressed="false" aria-label="强调色：绿" title="绿" style="background:#2e8b3a;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="teal" aria-pressed="false" aria-label="强调色：青绿" title="青绿" style="background:#0e8a8a;color:#ffffff"></button>
+          <button type="button" class="accent-dot" data-accent="graphite" aria-pressed="false" aria-label="强调色：石墨" title="石墨" style="background:#69797e;color:#ffffff"></button>
         </div>
       </div>
       <button id="b-quit" class="ghost">一键全部退出</button>
@@ -670,27 +785,75 @@ let startBusy = false;      // 「开始/停止抓弹幕」请求在途，期间
 let startBusyText = '';     // 在途时按钮上的文案（启动中… / 停止中…）
 let lsBusy = false;         // 「启动小黄鸭」请求在途（后端要等 ~1.5 秒复查进程），期间按钮不可点
 
-// 主题：只改 html[data-theme]，样式全部走 CSS 变量。选择存 localStorage（见 head 里的防闪脚本），
-// 顺手同步 <meta name="theme-color">，Edge 的窗口边框/任务栏颜色跟着换。
-const THEME_COLOR = { dark: '#0b0d10', light: '#f4f6f9' };
-function applyTheme(t, persist){
-  if (t !== 'light' && t !== 'dark') t = 'dark';
-  document.documentElement.setAttribute('data-theme', t);
+// 外观：html[data-theme] 管明暗、html[data-shade] 管深色档位（black/gray/pure，仅深色生效）、
+// html[data-accent] 管强调色（CSS 里按 data-accent 切 --acc-*，再由 --signal 派生选中面/主按钮）。
+// 样式全部走 CSS 变量。三组选择存 localStorage（见 head 里的防闪脚本），
+// 顺手同步 <meta name="theme-color"> 与各按钮的 aria-pressed，Edge 的窗口边框/任务栏颜色跟着换。
+const ACCENTS = ['cyan', 'blue', 'indigo', 'purple', 'pink', 'red', 'amber', 'green', 'teal', 'graphite'];
+const SHADES = ['black', 'gray', 'pure'];
+// 浅色固定取 --bg；深色按档位取 --bg（缺省 black）
+const THEME_COLOR = { light: '#f3f3f3', black: '#101012', gray: '#1c1c1c', pure: '#000000' };
+let curTheme = 'dark', curShade = 'black', curAccent = 'cyan';
+const normTheme = (t) => (t === 'light' ? 'light' : 'dark');
+const normShade = (s) => (SHADES.includes(s) ? s : 'black');
+const normAccent = (a) => (ACCENTS.includes(a) ? a : 'cyan');
+function syncAppearanceUI(){
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_COLOR[t]);
-  document.querySelectorAll('#theme-sw .chip').forEach((b) => {
-    const on = b.dataset.theme === t;
-    b.classList.toggle('on', on);
+  if (meta) meta.setAttribute('content', curTheme === 'light' ? THEME_COLOR.light : THEME_COLOR[curShade]);
+  document.querySelectorAll('#theme-sw .swatch').forEach((b) => {
+    const on = curTheme === 'light' ? b.dataset.theme === 'light'
+      : (b.dataset.theme === 'dark' && b.dataset.shade === curShade);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
-  if (persist) { try { localStorage.setItem('dyget-theme', t); } catch {} }
+  document.querySelectorAll('#accent-sw .accent-dot').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.accent === curAccent ? 'true' : 'false');
+  });
+}
+function applyTheme(t, persist){
+  curTheme = normTheme(t);
+  document.documentElement.setAttribute('data-theme', curTheme);
+  syncAppearanceUI();
+  if (persist) { try { localStorage.setItem('dyget-theme', curTheme); } catch {} }
+}
+function applyShade(s, persist){
+  curShade = normShade(s);
+  document.documentElement.setAttribute('data-shade', curShade);
+  syncAppearanceUI();
+  if (persist) { try { localStorage.setItem('dyget-shade', curShade); } catch {} }
+}
+function applyAccent(a, persist){
+  curAccent = normAccent(a);
+  document.documentElement.setAttribute('data-accent', curAccent);
+  syncAppearanceUI();
+  if (persist) { try { localStorage.setItem('dyget-accent', curAccent); } catch {} }
 }
 $('theme-sw').onclick = (e) => {
-  const b = e.target.closest('button[data-theme]');
-  if (!b || b.classList.contains('on')) return;
-  applyTheme(b.dataset.theme, true);
+  const b = e.target.closest('button.swatch');
+  if (!b) return;
+  const t = normTheme(b.dataset.theme);
+  const s = normShade(b.dataset.shade);
+  if (t === curTheme && (t === 'light' || s === curShade)) return;   // 点已选中项不重复写入
+  if (t !== curTheme) applyTheme(t, true);
+  if (t === 'dark' && s !== curShade) applyShade(s, true);
 };
-applyTheme(document.documentElement.getAttribute('data-theme'), false);
+$('accent-sw').onclick = (e) => {
+  const b = e.target.closest('button.accent-dot');
+  if (!b) return;
+  const a = normAccent(b.dataset.accent);
+  if (a === curAccent) return;
+  applyAccent(a, true);
+};
+// 首屏：属性已由 head 防闪脚本设好，这里把内存状态、按钮 aria-pressed 与 meta 对齐；不回写存储
+(function initAppearance(){
+  const root = document.documentElement;
+  curTheme = normTheme(root.getAttribute('data-theme'));
+  curShade = normShade(root.getAttribute('data-shade'));
+  curAccent = normAccent(root.getAttribute('data-accent'));
+  root.setAttribute('data-theme', curTheme);
+  root.setAttribute('data-shade', curShade);
+  root.setAttribute('data-accent', curAccent);
+  syncAppearanceUI();
+})();
 
 function toast(msg, kind){
   const t = $('toast');
