@@ -149,15 +149,18 @@ test('config: overlay queuePolicy 默认排队、只认 queue/drop', () => {
   fs.rmSync(f, { force: true });
 });
 
-test('config: overlay gpuAdapter 默认 auto、只认 auto/discrete/integrated', () => {
+test('config: overlay gpuAdapter 默认 auto、只认 auto/discrete/integrated；旧 renderer 字段被忽略', () => {
   const f = cfg.CFG_FILE;
   try { fs.rmSync(f, { force: true }); } catch {}
   assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'auto');
   assert.deepEqual(cfg.ADAPTERS, ['auto', 'discrete', 'integrated']);
+  // DIB 渲染已移除：不再有渲染方式开关
+  assert.equal(cfg.RENDERERS, undefined);
+  assert.equal(cfg.OVERLAY_SCRIPT, undefined);
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, JSON.stringify({ renderer: 'gpu', gpuAdapter: 'discrete' }), 'utf8');
+  fs.writeFileSync(f, JSON.stringify({ renderer: 'dib', gpuAdapter: 'discrete' }), 'utf8');
   assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'discrete');
-  assert.equal(cfg.loadOverlayCfg().renderer, 'gpu');
+  assert.equal('renderer' in cfg.loadOverlayCfg(), false);
   fs.writeFileSync(f, JSON.stringify({ gpuAdapter: 'integrated' }), 'utf8');
   assert.equal(cfg.loadOverlayCfg().gpuAdapter, 'integrated');
   fs.writeFileSync(f, JSON.stringify({ gpuAdapter: 'bogus' }), 'utf8');
@@ -485,14 +488,14 @@ test('lossless: parseSteamLibraries 还原 VDF 转义反斜杠并按小写去重
   assert.deepEqual(lossless.parseSteamLibraries(undefined), []);
 });
 
-// ------------------------------ 弹幕窗启动命令构造（原生 exe / PowerShell 回退） ------------------------------
-// buildOverlayLaunch 是纯函数：文件是否存在（exists）与环境变量（env）都注入，不依赖本机有没有 exe
+// ------------------------------ 弹幕窗启动命令构造（原生 exe，唯一入口） ------------------------------
+// buildOverlayLaunch 是纯函数：文件是否存在（exists）可注入，不依赖本机有没有 exe
 
-test('overlay: buildOverlayLaunch 优先原生 exe，参数与 ps1 同名同义、不带 PowerShell 前缀', () => {
+test('overlay: buildOverlayLaunch 只走原生 exe，参数带 -Adapter 不再带 -Renderer', () => {
   const onlyExe = (p) => p === cfg.OVERLAY_EXE;
   const feed = path.join(TMP_RUNTIME, 'danmaku.jsonl');
-  const oc = { region: 'half', fontSize: 32, speed: 240, opacity: 0.8, renderer: 'gpu', gpuAdapter: 'discrete' };
-  const r = overlay.buildOverlayLaunch(oc, feed, ['-Demo', '-Stats', '-DemoInterval', '500'], { exists: onlyExe, env: {} });
+  const oc = { region: 'half', fontSize: 32, speed: 240, opacity: 0.8, gpuAdapter: 'discrete' };
+  const r = overlay.buildOverlayLaunch(oc, feed, ['-Demo', '-Stats', '-DemoInterval', '500'], { exists: onlyExe });
   assert.equal(r.ok, true);
   assert.equal(r.engine, 'exe');
   assert.equal(r.cmd, cfg.OVERLAY_EXE);
@@ -503,59 +506,32 @@ test('overlay: buildOverlayLaunch 优先原生 exe，参数与 ps1 同名同义�
     '-Opacity', '0.8',
     '-MaxItems', String(cfg.maxItemsFor('half')),
     '-Feed', feed,
-    '-Renderer', 'gpu',
     '-Adapter', 'discrete',
     '-Demo', '-Stats', '-DemoInterval', '500',
   ]);
-  // exe 直接接参数，不能带 powershell 专属前缀
-  for (const bad of ['-NoProfile', '-STA', '-ExecutionPolicy', '-File', cfg.OVERLAY_SCRIPT, cfg.PS_EXE]) {
+  // exe 直接接参数，不能带 powershell 专属前缀；DIB 渲染已移除，不再传 -Renderer
+  for (const bad of ['-NoProfile', '-STA', '-ExecutionPolicy', '-File', cfg.PS_EXE, '-Renderer']) {
     assert.ok(!r.argv.includes(bad), 'exe 参数不应包含 ' + bad);
   }
-  // 缺省/非法值：renderer 非 gpu 按 dib，adapter 非法按 auto；extraArgs 省略时无多余参数
+  // 缺省/非法 adapter 按 auto；extraArgs 省略时无多余参数
   const d = overlay.buildOverlayLaunch(
-    { region: 'quarter', fontSize: 30, speed: 180, opacity: 0.95, renderer: 'bogus', gpuAdapter: 'bogus' },
-    feed, undefined, { exists: onlyExe, env: {} });
+    { region: 'quarter', fontSize: 30, speed: 180, opacity: 0.95, gpuAdapter: 'bogus' },
+    feed, undefined, { exists: onlyExe });
   assert.equal(d.engine, 'exe');
-  assert.equal(d.argv[d.argv.indexOf('-Renderer') + 1], 'dib');
   assert.equal(d.argv[d.argv.indexOf('-Adapter') + 1], 'auto');
-  assert.equal(d.argv.length, 16);
+  assert.equal(d.argv.length, 14);
   assert.equal(cfg.OVERLAY_EXE, path.join(cfg.ROOT, 'bin', 'danmaku-overlay.exe'));
 });
 
-test('overlay: buildOverlayLaunch 在 exe 缺失或 DA_OVERLAY_ENGINE=ps1 时回退 ps1，两者都缺报错', () => {
+test('overlay: buildOverlayLaunch 找不到 exe 直接报错，没有 ps1 回退', () => {
   const feed = path.join(TMP_RUNTIME, 'danmaku-drama.jsonl');
-  const oc = { region: 'full', fontSize: 30, speed: 180, opacity: 0.95, renderer: 'dib', gpuAdapter: 'auto' };
-  const baseArgs = ['-Region', 'full', '-FontSize', '30', '-Speed', '180', '-Opacity', '0.95',
-    '-MaxItems', String(cfg.maxItemsFor('full')), '-Feed', feed, '-Renderer', 'dib', '-Adapter', 'auto'];
-  const psPrefix = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', cfg.OVERLAY_SCRIPT];
-
-  // exe 缺失、ps1 在 → 走原 PowerShell 路径（不算错误），extraArgs 照样透传
-  const a = overlay.buildOverlayLaunch(oc, feed, ['-Stats'], { exists: (p) => p === cfg.OVERLAY_SCRIPT, env: {} });
-  assert.equal(a.ok, true);
-  assert.equal(a.engine, 'ps1');
-  assert.equal(a.cmd, cfg.PS_EXE);
-  assert.deepEqual(a.argv, psPrefix.concat(baseArgs, ['-Stats']));
-
-  // 两个都在：默认 exe；设置 DA_OVERLAY_ENGINE=ps1 强制回退 ps1
-  const both = () => true;
-  assert.equal(overlay.buildOverlayLaunch(oc, feed, [], { exists: both, env: {} }).engine, 'exe');
-  const b = overlay.buildOverlayLaunch(oc, feed, [], { exists: both, env: { DA_OVERLAY_ENGINE: 'ps1' } });
-  assert.equal(b.ok, true);
-  assert.equal(b.engine, 'ps1');
-  assert.equal(b.cmd, cfg.PS_EXE);
-  assert.deepEqual(b.argv, psPrefix.concat(baseArgs));
-  // 其它值不触发强制回退
-  assert.equal(overlay.buildOverlayLaunch(oc, feed, [], { exists: both, env: { DA_OVERLAY_ENGINE: 'exe' } }).engine, 'exe');
-
-  // exe 与 ps1 都缺失 → 明确报错并指出缺哪两个文件
-  const c = overlay.buildOverlayLaunch(oc, feed, [], { exists: () => false, env: {} });
+  const oc = { region: 'full', fontSize: 30, speed: 180, opacity: 0.95, gpuAdapter: 'auto' };
+  const c = overlay.buildOverlayLaunch(oc, feed, [], { exists: () => false });
   assert.equal(c.ok, false);
   assert.equal(c.engine, null);
   assert.ok(c.note.includes('bin\\danmaku-overlay.exe'));
-  assert.ok(c.note.includes('app\\danmaku-dib.ps1'));
-
-  // 强制 ps1 但 ps1 缺失 → 报错，不偷用 exe
-  const e = overlay.buildOverlayLaunch(oc, feed, [], { exists: (p) => p === cfg.OVERLAY_EXE, env: { DA_OVERLAY_ENGINE: 'ps1' } });
+  // DA_OVERLAY_ENGINE=ps1 旧应急开关已失效，不会改变结果
+  const e = overlay.buildOverlayLaunch(oc, feed, [], { exists: () => false, env: { DA_OVERLAY_ENGINE: 'ps1' } });
   assert.equal(e.ok, false);
-  assert.equal(e.note, '找不到 app\\danmaku-dib.ps1');
+  assert.equal(e.engine, null);
 });

@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    弹幕窗原生 exe（阶段 1）：把 app\DibOverlay.cs + app\GpuOverlay.cs 直接链接进来编译成一个 WinExe，
-    替代 danmaku-dib.ps1 里运行时 Add-Type 的启动方式。
+    弹幕窗原生 exe：把 app\GpuOverlay.cs 直接链接进来编译成一个 WinExe
+    （DIB 渲染已废弃移除，只保留 GPU 引擎）。
     目标 net48：Win10/11 自带 .NET Framework 4.8，产物只有几十 KB，不依赖额外运行时；
     net48 的引用程序集由 NuGet 包 Microsoft.NETFramework.ReferenceAssemblies 提供（仅构建期需要）。
   -->
@@ -14,7 +14,7 @@
     <AssemblyName>danmaku-overlay</AssemblyName>
     <RootNamespace>DanmakuOverlay</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <!-- 老源码是 C# 5 风格，关掉新工程模板的隐式特性，避免影响 DibOverlay.cs / GpuOverlay.cs -->
+    <!-- 老源码是 C# 5 风格，关掉新工程模板的隐式特性，避免影响 GpuOverlay.cs -->
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -27,7 +27,6 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <Compile Include="..\DibOverlay.cs" Link="DibOverlay.cs" />
     <Compile Include="..\GpuOverlay.cs" Link="GpuOverlay.cs" />
   </ItemGroup>
 

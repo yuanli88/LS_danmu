@@ -41,7 +41,7 @@ danmaku-overlay/
 ├── start-bg.vbs             隐藏启动器（仓库根目录，给控制端一个看不见的控制台）
 ├── bin/                     其他入口脚本
 │   ├── 弹幕叠加.bat
-│   ├── danmaku-overlay.exe  弹幕窗原生 exe（优先用；缺失或 DA_OVERLAY_ENGINE=ps1 回退 danmaku-dib.ps1）
+│   ├── danmaku-overlay.exe  弹幕窗原生 exe（GPU 渲染，唯一弹幕窗入口）
 │   ├── 短剧播放器-调试.bat  带 WebView2 调试端口（9223）启动短剧播放器
 │   └── 钉弹幕窗.bat
 ├── app/
@@ -53,9 +53,7 @@ danmaku-overlay/
 │   │   ├── icon-master-*.png 1024px 母版，由上面两个 svg 无头渲染得到
 │   │   ├── icon.ico         多尺寸图标：16/24/32/48 BMP + 64/128/256 PNG
 │   │   └── icon-N.png       各尺寸 PNG（favicon / manifest / 文档配图）
-│   ├── danmaku-dib.ps1      弹幕窗启动脚本（参数解析 + 编译 + 启动）
-│   ├── DibOverlay.cs        DIB 渲染引擎（C#，CPU 合成 + UpdateLayeredWindow）
-│   ├── GpuOverlay.cs        GPU 渲染引擎（C#，D3D11 + D2D/DirectComposition，跟随屏幕刷新）
+│   ├── GpuOverlay.cs        GPU 渲染引擎（C#，D3D11 + D2D/DirectComposition，跟随屏幕刷新；唯一渲染引擎）
 │   ├── core/                采集与状态内核
 │   │   ├── config.js        命令行参数、路径常量、页面注入表达式、配置加载
 │   │   ├── state.js         共享状态、日志 ring、落盘
@@ -108,14 +106,13 @@ danmaku-overlay/
 - `runtime/danmaku-drama.jsonl` — **短剧播放器**的弹幕，独立 feed，只追加，`{id, ts, u, t, k, src:"drama", mt}`
   （`mt` = 该条弹幕在视频时间轴上的毫秒位置 `timeMs`，排障/对时间用）
 
-两套来源**互不串台**：弹幕窗启动时由后端按当前来源传 `-Feed` 参数（`danmaku-dib.ps1 -Feed <路径>`），
+两套来源**互不串台**：弹幕窗启动时由后端按当前来源传 `-Feed` 参数（`bin\danmaku-overlay.exe -Feed <路径>`），
 抖音读 `danmaku.jsonl`，短剧读 `danmaku-drama.jsonl`。同一时刻只跑一个来源（侧栏底部「弹幕来源」分段控件切换）。
-弹幕窗优先用原生 exe `bin\danmaku-overlay.exe`（参数与 `danmaku-dib.ps1` 同名同义，同一份 `-Feed` 等参数）；exe 缺失或设置环境变量 `DA_OVERLAY_ENGINE=ps1` 时回退 `app\danmaku-dib.ps1`。
+弹幕窗是原生 exe `bin\danmaku-overlay.exe`（GPU 渲染唯一入口；DIB 渲染和 `danmaku-dib.ps1` 已删除，没有回退引擎）。
 
-配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`/渲染方式 `renderer`/GPU 选卡 `gpuAdapter`，
+配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`/GPU 选卡 `gpuAdapter`，
 其中透明度、`laneGap`、`queuePolicy` 改文件即时生效，其余重启弹幕窗生效；`queuePolicy` 取 `queue`（默认，排队等空位）或 `drop`（直接丢弃）；
-`renderer` 取 `dib`（默认，CPU 合成）或 `gpu`（D3D11 + D2D/DirectComposition，跟随屏幕刷新，初始化失败自动回退 DIB）；
-`gpuAdapter` 仅 `renderer=gpu` 生效，取 `auto`（默认，系统默认适配器）/`discrete`（独显）/`integrated`（核显），显式选卡失败自动回退 `auto`，再失败回退 WARP，再失败退出码 10 回退 DIB；实际使用的卡和生效模式会写进 `overlay-stats.json` 的 `adapter`/`adapterMode` 并在控制中心状态行显示），
+`gpuAdapter` 取 `auto`（默认，系统默认适配器）/`discrete`（独显）/`integrated`（核显），显式选卡失败自动回退 `auto`，再失败回退 WARP，仍失败则弹幕窗报 GPU 初始化失败退出（退出码 10）；实际使用的卡和生效模式会写进 `overlay-stats.json` 的 `adapter`/`adapterMode` 并在控制中心状态行显示；旧配置里的 `renderer` 字段会被忽略），
 `keyword-filter.json`（关键词，**两套来源共用**）、`danmaku-config.json`（抖音上屏冷却）、
 `room-tidy-config.json`（进房自动整理）、
 `page-clean-config.json`（画面清理档位，默认 `{"preset":1,"fullscreenOnly":false}`）、
@@ -213,7 +210,7 @@ danmaku-overlay/
 | 3 | 上屏冷却 | 同一句话在 `cooldown` 秒内只上一次屏（`runtime/danmaku-config.json`），0 = 关 | `cool` |
 
 文本清洗由 `app/core/text-clean.js` 完成：占位符按 `\[[^\[\]\s]{1,8}\]` 删除；缺字形字符用
-`msyh.ttc`（渲染端 `DibOverlay.cs` 用的 Microsoft YaHei 常规）的 cmap 表精确判断，没有字形的码点删掉。
+`msyh.ttc`（渲染端 `GpuOverlay.cs` 用的 Microsoft YaHei 常规）的 cmap 表精确判断，没有字形的码点删掉。
 控制中心漏斗里对应显示为「表情」丢条数。
 
 关键词放在冷却**前面**：关键词是「不允许上屏」，冷却只管「本来要上屏的重复内容」，
@@ -381,10 +378,8 @@ node tools/make-icon.js app/assets/icon-master-big.png app/assets app/assets/ico
 
 ## 环境敏感点
 
-- `danmaku-dib.ps1` 需要一个**有控制台**的环境。控制端若完全没有控制台（`CREATE_NO_WINDOW`），
-  弹幕窗的 powershell 会以代码 5 静默退出；只要继承到任一控制台（哪怕窗口不可见）就正常。
-  所以不要用「无控制台」的方式起控制端。
-  弹幕窗现在优先用原生 exe `bin\danmaku-overlay.exe`（不依赖 powershell），只有 exe 缺失或 `DA_OVERLAY_ENGINE=ps1` 回退到 `danmaku-dib.ps1` 时才受这条限制。
+- 弹幕窗是原生 exe `bin\danmaku-overlay.exe`（不依赖 powershell/控制台）；DIB 渲染与 `danmaku-dib.ps1` 已删除，
+  没有 GPU 之外的回退引擎，GPU 初始化失败时弹幕窗直接退出（退出码 10）。
 - 根目录 `控制中心.bat` 通过 `start-bg.vbs`（ShellExecute + SW_HIDE）把控制端放进一个
   **窗口不可见、但确实存在**的控制台：bat 秒退、黑窗口自己关掉，日志在 `runtime/server.log`。
   不能用 `start /B`（和本窗口共用控制台，node 活着窗口就关不掉，关窗口会连带杀掉 node），

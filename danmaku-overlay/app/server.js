@@ -6,7 +6,7 @@
 
   两个身份：
   1. 采集端：通过浏览器调试通道（Edge 或 Chrome，runtime/browser-config.json 可切换）读直播间弹幕，把结果落到 runtime/ 里。
-     弹幕窗（danmaku-dib.ps1）读这两个文件，两个进程之间不直接通信。
+     弹幕窗（GPU 引擎原生 exe：bin\danmaku-overlay.exe）读这两个文件，两个进程之间不直接通信。
        runtime/state.json    整体状态，每秒覆盖写
        runtime/danmaku.jsonl 新弹幕，只追加
   2. 控制中心：在 127.0.0.1:8787 挂一个网页，按钮控制 开浏览器 / 开始抓 / 开弹幕窗。

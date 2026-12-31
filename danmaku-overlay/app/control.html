@@ -675,24 +675,16 @@
         <span class="tip">轨道都占满时：排队 = 等有空位再上屏；丢弃 = 直接扔掉不积压</span>
       </div>
       <div class="row">
-        <span class="k" id="renderer-k">渲染</span>
-        <div class="chips" id="renderers" role="group" aria-labelledby="renderer-k">
-          <button class="chip" data-renderer="dib" aria-pressed="false">DIB</button>
-          <button class="chip" data-renderer="gpu" aria-pressed="false">GPU</button>
-        </div>
-        <span class="tip">GPU 跟随屏幕刷新；切换会重启弹幕窗，初始化失败自动回退 DIB</span>
-      </div>
-      <div class="row">
         <span class="k" id="adapter-k">显卡</span>
         <div class="chips" id="adapters" role="group" aria-labelledby="adapter-k">
           <button class="chip" data-adapter="auto" aria-pressed="false">自动</button>
           <button class="chip" data-adapter="discrete" aria-pressed="false">独显</button>
           <button class="chip" data-adapter="integrated" aria-pressed="false">核显</button>
         </div>
-        <span class="tip">仅 GPU 渲染生效：自动 = 系统默认；独显/核显显式选卡，失败自动回退自动，再失败回退 DIB</span>
+        <span class="tip">自动 = 系统默认；独显/核显显式选卡，失败自动回退自动，再失败回退 WARP，仍失败则弹幕窗退出</span>
       </div>
     </div>
-    <p class="card-tips"><span>字号、流速、渲染方式、显卡改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
+    <p class="card-tips"><span>字号、流速、显卡改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
     <div class="row" style="margin-top:12px">
       <label class="k" for="ls-path">小黄鸭目录</label>
       <input type="text" id="ls-path" maxlength="300" placeholder="自动检测；也可填安装目录，如 D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling" aria-label="小黄鸭安装目录（也可填 LosslessScaling.exe 完整路径）">
@@ -964,11 +956,6 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    document.querySelectorAll('#renderers .chip').forEach((b) => {
-      const on = b.dataset.renderer === (cfg.renderer || 'dib');
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
     document.querySelectorAll('#adapters .chip').forEach((b) => {
       const on = b.dataset.adapter === (cfg.gpuAdapter || 'auto');
       b.classList.toggle('on', on);
@@ -1114,16 +1101,14 @@ function paint(s){
     if (ov.dropFull) lostParts.push(`满屏丢弃 ${ov.dropFull}`);
     if (ov.dropQueue) lostParts.push(`队列满 ${ov.dropQueue}`);
     if (ov.dropOld) lostParts.push(`到上限挤掉 ${ov.dropOld}`);
-    // stats 里的 renderer 是弹幕窗实际生效的引擎：配置选了 GPU 但回报 DIB = 初始化失败已回退
-    const rn = ov.renderer === 'gpu' ? 'GPU' : ov.renderer === 'dib' ? 'DIB' : '';
+    // 弹幕窗只有 GPU 一个渲染引擎（DIB 已移除）
+    const rn = ov.renderer === 'gpu' ? 'GPU' : '';
     const wantAdapter = cfg && cfg.gpuAdapter && cfg.gpuAdapter !== 'auto' ? { discrete: '独显', integrated: '核显' }[cfg.gpuAdapter] : '';
     const fellBack = rn === 'GPU' && wantAdapter && ov.adapterMode === 'auto';
     const ad = ov.renderer === 'gpu' && ov.adapter
       ? `（${ov.adapter}${ov.adapterMode && ov.adapterMode !== 'auto' ? '，' + ({ discrete: '独显', integrated: '核显' }[ov.adapterMode] || ov.adapterMode) : ''}${fellBack ? '，' + wantAdapter + '不可用已回退自动' : ''}）`
       : '';
-    const rendererTxt = rn
-      ? `，${rn} 渲染${ad}${rn === 'DIB' && cfg && cfg.renderer === 'gpu' ? '（GPU 不可用，已回退）' : ''}`
-      : '';
+    const rendererTxt = rn ? `，${rn} 渲染${ad}` : '';
     ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}${rendererTxt}` +
       (lost ? `，已丢 ${lost} 条（${lostParts.join('，')}）` : '，没丢过');
     $('s-overlay-s').textContent = `屏上 ${ov.onscreen}${cap ? '/' + cap : ''} · 排队 ${ov.queued}`;
@@ -1635,13 +1620,6 @@ $('queue-policy').onclick = (e) => {
   const b = e.target.closest('button[data-policy]');
   if (!b || b.classList.contains('on')) return;
   applyCfg({ queuePolicy: b.dataset.policy });
-};
-
-// 渲染方式（DIB / GPU）：启动参数，切换后由后端重启弹幕窗
-$('renderers').onclick = (e) => {
-  const b = e.target.closest('button[data-renderer]');
-  if (!b || b.classList.contains('on')) return;
-  applyCfg({ renderer: b.dataset.renderer });
 };
 
 // GPU 选卡（自动 / 独显 / 核显）：启动参数，切换后由后端重启弹幕窗

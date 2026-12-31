@@ -74,12 +74,10 @@ function closeBrowser() {
 }
 
 // 上一轮服务遗留的弹幕窗（本轮 runtime.overlay 里没有句柄，stopOverlay 管不到）。
-// 两种引擎都清：老的 PowerShell 弹幕窗（命令行含 danmaku-dib.ps1）和原生 exe
-// （overlay.js 用绝对路径 spawn，命令行里含 bin\danmaku-overlay.exe 全路径）；
-// exe 按进程名 danmaku-overlay.exe 过滤 + 命令行含全路径，不会误杀同名以外的进程
+// 弹幕窗是原生 exe（overlay.js 用绝对路径 spawn，命令行里含 bin\danmaku-overlay.exe 全路径）；
+// 按进程名 danmaku-overlay.exe 过滤 + 命令行含全路径，不会误杀同名以外的进程
 function closeOrphanOverlay() {
   const pids = new Set();
-  for (const pid of queryPids(cfg.OVERLAY_SCRIPT, "Name='powershell.exe'")) pids.add(pid);
   for (const pid of queryPids(cfg.OVERLAY_EXE, "Name='danmaku-overlay.exe'")) pids.add(pid);
   return killTree(Array.from(pids), '遗留弹幕窗');
 }

@@ -1,5 +1,7 @@
 # NOTES：弹幕窗 GPU 迁移行为等价清单（DIB 基线）
 
+> 历史归档（2026-12-31）：DIB 渲染已删除（`app/DibOverlay.cs`、`app/danmaku-dib.ps1` 已移除，GPU 为唯一引擎）。本文保留作当时的行为对照记录，其中触及的 DIB 文件已不存在。
+
 - 性质：只读分析笔记，供后续 `GpuOverlay.cs` 实现与验收对照；本次没有修改任何代码、配置或 runtime 文件。
 - 基线：`app/DibOverlay.cs`、`app/danmaku-dib.ps1`、`app/core/overlay.js`、`app/core/config.js`、`app/core/state.js`、`app/core/text-clean.js`、`app/ui/api.js`、`app/control.html`。
 - 行号以 2026-12-20 当前工作区为准。

@@ -1,4 +1,4 @@
-// GpuOverlay.cs - GPU danmaku overlay engine (P2: parity port of DibOverlay.cs).
+// GpuOverlay.cs - GPU danmaku overlay engine (the only renderer; the old DIB engine was removed).
 //
 // D3D11 + Direct2D 1.1 + DirectComposition on a bare Win32 window
 // (WS_POPUP|WS_VISIBLE, ex = NOREDIRECTIONBITMAP|LAYERED|TOPMOST|TOOLWINDOW|
@@ -9,13 +9,13 @@
 //
 // Keep this file ASCII-only: all non-ASCII text (demo words) uses \uXXXX escapes.
 //
-// Contract parity with DibOverlay.cs (see docs/NOTES-gpu-parity.md):
+// Behaviour contract (originally ported from the removed DIB engine; see docs/NOTES-gpu-parity.md):
 //   Run(fontSize, speed, maxItems, opacity, margin, region, demo, demoInterval,
 //       wantStats, feedPath, statsPath, cfgPath) -> exit code
 //   - window, DPI awareness, lanes, feed cursor/prime/truncate, queue limit 60,
 //     queuePolicy queue (head-of-line) / drop, laneGap, maxItems, opacity byte
 //     quantization (byte)(opacity*255), 120/70/500/3000ms timers, stats file
-//     (renderer = "gpu") and -Stats stdout lines match DibOverlay.cs.
+//     (renderer = "gpu") and -Stats stdout lines keep the original DIB-era contract.
 //   - text tile pipeline is the same GDI+ one as DibOverlay.MakeTile (YaHei
 //     Regular, Pad=8, black text -> r=3 two-pass box blur -> white text ->
 //     premultiplied), then uploaded once per bubble as an ID2D1Bitmap1.
@@ -937,10 +937,10 @@ public class GpuOverlay
         bool gpuOk = false;
         try {
             if (!InitGpu()) {
-                // 10 is reserved for GPU initialization failure: the launcher
-                // (danmaku-dib.ps1 / overlay.js) uses it to fall back to DIB.
+                // 10 = GPU initialization failure: Program.cs prints the error and
+                // exits with this code; there is no fallback renderer anymore.
                 exitCode = EXIT_INIT_FAILED;
-                LogAlways("init", "GPU initialization failed; exiting with code " + EXIT_INIT_FAILED + " (launcher may fall back to DIB)");
+                LogAlways("init", "GPU initialization failed; exiting with code " + EXIT_INIT_FAILED + " (no fallback renderer)");
                 PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
                 return;
             }
@@ -960,7 +960,7 @@ public class GpuOverlay
     bool InitGpu()
     {
         // Self-test hook (probe only): force the initialization-failure path
-        // (exit code 10, launcher falls back to DIB) without real GPU trouble.
+        // (exit code 10, window exits) without real GPU trouble.
         if (Environment.GetEnvironmentVariable("DANMAKU_GPU_SELFTEST_INITFAIL") == "1") {
             LogAlways("init", "FAIL self-test hook DANMAKU_GPU_SELFTEST_INITFAIL=1");
             return false;

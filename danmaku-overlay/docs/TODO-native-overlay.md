@@ -1,5 +1,7 @@
 # TODO · 弹幕窗原生 exe 化（PowerShell → 独立 exe）
 
+> 历史归档（2026-12-31）：DIB 渲染与 PowerShell 启动脚本 `app/danmaku-dib.ps1` 已删除；原生 exe 只包含 `Program.cs + GpuOverlay.cs`，不再有 ps1 / DIB 回退，也不再接受 `-Renderer` 参数。
+
 > 目标：把 `app/danmaku-dib.ps1`（运行时 `Add-Type` 编译 `DibOverlay.cs` / `GpuOverlay.cs`）换成独立编译好的原生 exe。
 > 预期：弹幕窗内存 ~154 MB → 期望 ≤ 40 MB；启动 1–3 s → < 0.5 s。渲染算法不动。
 > 原则：命令行参数、`overlay-stats.json` / `overlay-config.json` 契约、feed 解析规则全部不变；保留 PowerShell 老路径作为回退，随时可切回。

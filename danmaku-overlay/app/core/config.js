@@ -50,8 +50,7 @@ const KEEP_PAGE_DANMAKU = flag('keep-danmaku');
 const FRAME_BEAT = !flag('no-frame-beat');
 const UI_HTML = path.join(__dirname, '..', 'control.html');
 const ASSETS = path.join(__dirname, '..', 'assets');
-const OVERLAY_SCRIPT = path.join(ROOT, 'app', 'danmaku-dib.ps1');
-// 原生弹幕窗（net48 WinExe，参数与 danmaku-dib.ps1 同名同义）；存在时优先用它，缺失回退 ps1
+// 弹幕窗原生 exe（net48 WinExe，唯一弹幕窗入口；DIB 渲染已移除）
 const OVERLAY_EXE = path.join(ROOT, 'bin', 'danmaku-overlay.exe');
 
 // 抓弹幕浏览器切换：runtime/browser-config.json。type 选浏览器，exe 显式覆盖 type 探测；
@@ -214,16 +213,13 @@ const clampSpeed = (v) => {
 // 弹幕窗 500ms 轮询 overlay-config.json，改完即时生效，不用重启
 const QUEUE_POLICIES = ['queue', 'drop'];
 
-// 渲染方式：dib（32 位 DIB + UpdateLayeredWindow）/ gpu（D3D11 + D2D/DirectComposition，跟随屏幕刷新）。
-// 启动参数，改了要重启弹幕窗；默认 dib，GPU 初始化失败时弹幕窗自动回退 DIB
-const RENDERERS = ['dib', 'gpu'];
-
-// GPU 选卡（仅 renderer=gpu 生效）：auto 系统默认 / discrete 独显 / integrated 核显。
-// 启动参数，改了要重启弹幕窗；显式选卡失败时 GPU 引擎自动回退 auto，再失败 WARP，再失败退出码 10 回退 DIB
+// 渲染引擎只有 GPU（D3D11 + D2D/DirectComposition，跟随屏幕刷新）；DIB 渲染已删除，不再有渲染方式选项。
+// GPU 选卡：auto 系统默认 / discrete 独显 / integrated 核显。
+// 启动参数，改了要重启弹幕窗；显式选卡失败时 GPU 引擎自动回退 auto，再失败 WARP，再失败初始化失败退出
 const ADAPTERS = ['auto', 'discrete', 'integrated'];
 
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', renderer: 'dib', gpuAdapter: 'auto' };
+  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', gpuAdapter: 'auto' };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
@@ -232,7 +228,7 @@ function loadOverlayCfg() {
     const speed = clampSpeed(saved.speed);
     if (speed !== null) cfg.speed = speed;
     if (QUEUE_POLICIES.includes(saved.queuePolicy)) cfg.queuePolicy = saved.queuePolicy;
-    if (RENDERERS.includes(saved.renderer)) cfg.renderer = saved.renderer;
+    // 旧配置里的 renderer 字段直接忽略（DIB 已删除，只跑 GPU）
     if (ADAPTERS.includes(saved.gpuAdapter)) cfg.gpuAdapter = saved.gpuAdapter;
   } catch {}
   return cfg;
@@ -496,13 +492,13 @@ module.exports = {
   ROOT, args, flag, opt,
   RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE, ROOM_TIDY_FILE, PAGE_CLEAN_FILE, ROOMS_FILE, LOSSLESS_CFG_FILE,
   DRAMA_FEED_FILE, SOURCE_FILE, DRAMA_CFG_FILE,
-  PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_SCRIPT, OVERLAY_EXE,
+  PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_EXE,
   BROWSER_CFG_FILE, BROWSER_DEFAULT, BROWSER_TYPES, BROWSER_PROCS, BROWSER_PATHS, BROWSER_ORDER, EDGE_ONLY_FLAGS,
   loadBrowserCfg, browserCandidates, resolveBrowser, profileDir,
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
-  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, RENDERERS, ADAPTERS,
+  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, ADAPTERS,
   COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   PAGE_CLEAN_PRESETS, PAGE_CLEAN_DEFAULT, PAGE_CLEAN_STYLE_ID, parsePageCleanPreset, pageCleanPreset, pageCleanCss, cleanExpr, loadPageCleanCfg,
   SOURCES, SOURCE_NAMES, loadSourceCfg, loadDramaCfg,

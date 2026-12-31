@@ -1,5 +1,7 @@
 # TODO：弹幕窗 GPU 渲染（D3D11 + D2D + DirectComposition）
 
+> 历史归档（2026-12-31）：DIB 渲染已删除（`app/DibOverlay.cs`、`app/danmaku-dib.ps1` 已移除）；GPU 为唯一渲染引擎，初始化失败直接退出（退出码 10），不再回退 DIB。
+
 - 状态：**P1/P2/P3 已实现（2026-12-20），待真机人工验收**（透明穿透实鼠标、F11 全屏、小黄鸭窗口捕获、125%/150% DPI、设备丢失重建未实测）
 - 2026-12-20 修复卡顿/跳位置：旧版 2 缓冲 + `Present(0,0)` + 合成器时钟等待在真实速率下 Present 反压阻塞（独显最大 12–57ms）拉长帧间隔，位置按 `dt` 积分一次跳大段。改为 3 缓冲 + 活跃帧 `Present(1,0)`（DXGI/DWM 垂直同步节拍），空闲才用合成器时钟等待；`fps` 统计改为活跃期按呈现帧、空闲期按节拍计数。帧间隔 >10ms 从约 14% 降到 0.1–3.7%、>16ms 从约 4% 降到 0–0.3%。探针看门狗/hitprobe 改为限定本进程 PID 的窗口，避免误杀生产弹幕窗。见 CHANGELOG 第五十一节
 - 2026-12-20 修复：窗口补 `WS_EX_LAYERED` + `SetLayeredWindowAttributes(0,255,LWA_ALPHA)` 才能跨进程穿透（原 `WS_EX_TRANSPARENT` 单独无效）；探针新增独立进程 `WindowFromPoint` 命中测试（`CLICK-THROUGH: PASS/FAIL`），见 CHANGELOG 第四十九节

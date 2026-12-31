@@ -32,7 +32,6 @@ if ($browsers.Count -gt 0) {
   Write-Host "已关闭抓弹幕浏览器（$($browsers.Count) 个进程）"
 }
 
-Stop-ByMarker 'danmaku-dib.ps1' "Name='powershell.exe'" '弹幕窗'
 # 原生 exe 弹幕窗：只认进程名 danmaku-overlay.exe 且命令行里带这个 exe 名的进程（即本项目拉起的弹幕层）
 Stop-ByMarker 'danmaku-overlay.exe' "Name='danmaku-overlay.exe'" '弹幕窗（原生 exe）'
 

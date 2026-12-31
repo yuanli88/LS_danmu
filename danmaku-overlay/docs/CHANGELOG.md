@@ -1851,3 +1851,21 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - 回退端到端（`DA_OVERLAY_ENGINE=ps1`，`--ui-port 8797 --runtime runtime/test-int-ps1`）：弹幕窗进程为 `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File ...\app\danmaku-dib.ps1 -Region full -FontSize 30 -Speed 180 -Opacity 0.95 -MaxItems 0 -Feed ...\runtime\test-int-ps1\danmaku.jsonl -Renderer dib -Adapter auto`，约 4.6 s 后 `overlay-stats.json` 与 `/api/state.overlayStats` 有值；stop / shutdown-all 后无残留。
   - 实测内存/启动对比：DIB 私有内存 ~154 MB（原 PowerShell 版）→ ~33 MB（exe，子代理 A 单进程实测；本次隔离实例 3 条弹幕运行中私有 ~34.2 MB、WorkingSet ~50.8 MB）；启动 ~73–102 ms（原 ps1 1–3 s）；GPU 版 ~80–90 MB（子代理 A 实测）；本次 ps1 回退空载实测私有 ~78.7 MB / WorkingSet ~107.2 MB（含 PowerShell 宿主与编译）。
   - 测试结束后按 `test-int` 过滤确认无 `danmaku-overlay.exe` / `node.exe` 残留，8797/8798 无监听，`runtime/test-int`、`runtime/test-int-ps1` 已删除；未执行 git commit。
+
+## 六十、彻底移除 DIB 渲染，弹幕窗只保留 GPU（2026-12-31）
+
+需求：完全删除 DIB 渲染路径，GPU 成为唯一引擎，不保留 DIB 回退。
+
+- 删除文件：`app/DibOverlay.cs`、`app/danmaku-dib.ps1`（旧 PowerShell 启动脚本，一并移除）。
+- `app/Overlay/Overlay.csproj`：移除 `DibOverlay.cs` 链接，只编 `Program.cs + GpuOverlay.cs`。
+- `app/Overlay/Program.cs`：删 `-Renderer` 参数与 `DibOverlay.Run` 分发；只调 `GpuOverlay.Run`，退出码 10 时往 stderr 打印「GPU 初始化失败…（DIB 渲染已移除，没有其它渲染器可回退）」。
+- `app/GpuOverlay.cs`：无代码依赖 DIB，仅更新注释（GPU 为唯一引擎）。
+- `app/core/config.js`：删 `OVERLAY_SCRIPT` / `RENDERERS`；`loadOverlayCfg` 不再读 `renderer`（旧配置里的 renderer 字段忽略）。
+- `app/core/overlay.js`：删 ps1 / `DA_OVERLAY_ENGINE=ps1` 回退分支与 `-Renderer` 参数；找不到 exe 直接报错；退出码 10 的日志提示 GPU 初始化失败；启动日志只写 GPU。
+- `app/core/shutdown.js`：孤儿清理只按 exe 查进程。
+- `app/ui/api.js`、`app/control.html`：删渲染方式配置（DIB/GPU chips）、相关 JS、状态行“已回退 DIB”文案及提示；保留 GPU 选卡。
+- `bin/弹幕叠加.bat`（GBK+CRLF）：只检查并启动 `bin\danmaku-overlay.exe`，删除 powershell 回退分支与旧文件检查。
+- `tools/close-all.ps1`：删 `danmaku-dib.ps1` 进程清理。
+- `tools/test/unit.test.js`：更新 config / buildOverlayLaunch 用例（旧 `renderer` 字段被忽略、argv 无 `-Renderer`、无 ps1 回退），共 22 条。
+- 文档：README 删 DIB / ps1 说明；`docs/NOTES-gpu-parity.md`、`docs/TODO-gpu-rendering.md`、`docs/TODO-native-overlay.md` 顶部标历史归档。
+- 验证：`node tools/check-syntax.js` 25 文件通过；`npm test` 22/22；`tools/build-overlay.ps1` 构建成功（61440 字节 exe）；隔离 `-Demo -Stats` 冒烟 `renderer=gpu`、约 163 fps；`DANMAKU_GPU_SELFTEST_INITFAIL=1` 退出码 10 并打印原因；`-Renderer gpu` 报未知参数（退出码 1）。未 git commit。

@@ -23,8 +23,7 @@ if errorlevel 1 (
 )
 
 if not exist "app\server.js" goto nofiles
-if not exist "bin\danmaku-overlay.exe" if not exist "app\danmaku-dib.ps1" goto nofiles
-if not exist "app\DibOverlay.cs" goto nofiles
+if not exist "bin\danmaku-overlay.exe" goto nofiles
 
 echo [1/2] 启动采集端，最小化窗口，运行日志在那个窗口里
 start "dyget-server" /min cmd /c "chcp 65001 >nul & node app\server.js"
@@ -32,11 +31,7 @@ ping -n 4 127.0.0.1 >nul
 
 echo [2/2] 启动弹幕层
 echo       看不到任何窗口是正常的，它是全屏透明穿透层
-if exist "bin\danmaku-overlay.exe" (
-  "bin\danmaku-overlay.exe"
-) else (
-  powershell -NoProfile -STA -ExecutionPolicy Bypass -File "app\danmaku-dib.ps1"
-)
+"bin\danmaku-overlay.exe"
 if errorlevel 1 (
   echo.
   echo [警告] 弹幕层退出时报错，错误码 %errorlevel%
@@ -49,7 +44,7 @@ ping -n 4 127.0.0.1 >nul
 exit /b 0
 
 :nofiles
-echo [错误] 缺文件：app\server.js、app\DibOverlay.cs，或弹幕窗（bin\danmaku-overlay.exe / app\danmaku-dib.ps1）不在本目录下。
+echo [错误] 缺文件：app\server.js，或弹幕窗 bin\danmaku-overlay.exe 不在本目录下。
 echo        确认 app 文件夹在项目根目录（与 bin 同级）。
 echo.
 pause

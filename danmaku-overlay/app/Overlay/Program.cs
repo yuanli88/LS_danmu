@@ -1,6 +1,5 @@
-﻿// Program.cs - 弹幕窗原生 exe 的入口：参数解析、路径解析、渲染器分发。
-// 逐项复刻 app\danmaku-dib.ps1（param 块 + 路径规则 + [GpuOverlay]::Run / [DibOverlay]::Run 分发）。
-// 渲染源码 ..\DibOverlay.cs / ..\GpuOverlay.cs 原样链接进本工程，不在这里改任何绘制逻辑。
+﻿// Program.cs - 弹幕窗原生 exe 的入口：参数解析、路径解析、启动 GPU 渲染引擎。
+// 渲染源码 ..\GpuOverlay.cs 原样链接进本工程，不在这里改任何绘制逻辑。
 //
 // 参数（大小写不敏感；-Name value、-Name:value、-Name=value 都接受；名字可按 PowerShell 习惯唯一缩写；
 //       开关 -Stats / -Demo 可裸写（= true），也可 -Stats:$true / -Stats:false / -Stats:1 / -Stats:0）：
@@ -9,15 +8,14 @@
 //   -Feed <path=''>      空 = root\runtime\danmaku.jsonl；相对路径按 root 解析；绝对路径直接用
 //   -Stats               往 stdout 打统计行（win=... / fps=...）
 //   -DemoInterval <int=900>   -Demo
-//   -Renderer dib|gpu (=dib)   -Adapter auto|discrete|integrated (=auto，仅 gpu 生效)
+//   -Adapter auto|discrete|integrated (=auto)
 //
-// 路径规则（与 ps1 相同）：root = exe 所在目录的父目录（bin\danmaku-overlay.exe → 项目根）；
+// 路径规则：root = exe 所在目录的父目录（bin\danmaku-overlay.exe → 项目根）；
 //   runtimeDir = feed 所在目录；stats = runtimeDir\overlay-stats.json；cfg = runtimeDir\overlay-config.json。
 //
 // 退出码：0 正常；
-//   10 仅 GpuOverlay.Run 内部使用（GPU 初始化失败）：本入口捕获后打印「GPU 初始化失败，回退 DIB 渲染」，
-//      改跑 DibOverlay.Run，最终返回 0（与 ps1 行为一致）；
-//   1 参数错误 / 路径解析失败 / 未捕获异常（ps1 里 $ErrorActionPreference='Stop' 同样以非 0 退出）；
+//   10 GPU 初始化失败（不再回退其它渲染器，直接退出）；
+//   1 参数错误 / 路径解析失败 / 未捕获异常；
 //   其余（2 EndDraw / 3 Present / 4 Commit）原样透传 GpuOverlay.Run 的退出码。
 
 using System;
@@ -34,13 +32,11 @@ namespace DanmakuOverlay
         const int ExitGpuInitFailed = 10;
 
         static readonly string[] RegionValues = { "full", "half", "quarter" };
-        static readonly string[] RendererValues = { "dib", "gpu" };
         static readonly string[] AdapterValues = { "auto", "discrete", "integrated" };
 
-        // 与 ps1 的 param(...) 同名同序
         static readonly string[] ParamNames = {
             "FontSize", "Speed", "MaxItems", "Opacity", "Margin", "Region",
-            "Feed", "Stats", "DemoInterval", "Demo", "Renderer", "Adapter"
+            "Feed", "Stats", "DemoInterval", "Demo", "Adapter"
         };
 
         sealed class Options
@@ -55,7 +51,6 @@ namespace DanmakuOverlay
             public bool Stats = false;
             public int DemoInterval = 900;
             public bool Demo = false;
-            public string Renderer = "dib";
             public string Adapter = "auto";
         }
 
@@ -87,21 +82,10 @@ namespace DanmakuOverlay
 
             int code;
             try {
-                if (o.Renderer == "gpu") {
-                    // 两个引擎的 Run 参数顺序一致；GPU 初始化失败用退出码 10 表示，回退 DIB 重跑一次
-                    code = GpuOverlay.Run(o.FontSize, o.Speed, o.MaxItems, o.Opacity, o.Margin, o.Region,
-                        o.Demo, o.DemoInterval, o.Stats, feed, statsFile, cfgFile, o.Adapter);
-                    if (code == ExitGpuInitFailed) {
-                        Console.WriteLine("GPU 初始化失败，回退 DIB 渲染");
-                        FlushOut();
-                        DibOverlay.Run(o.FontSize, o.Speed, o.MaxItems, o.Opacity, o.Margin, o.Region,
-                            o.Demo, o.DemoInterval, o.Stats, feed, statsFile, cfgFile);
-                        code = 0;   // DibOverlay.Run 没有返回值，正常结束即 0
-                    }
-                } else {
-                    DibOverlay.Run(o.FontSize, o.Speed, o.MaxItems, o.Opacity, o.Margin, o.Region,
-                        o.Demo, o.DemoInterval, o.Stats, feed, statsFile, cfgFile);
-                    code = 0;
+                code = GpuOverlay.Run(o.FontSize, o.Speed, o.MaxItems, o.Opacity, o.Margin, o.Region,
+                    o.Demo, o.DemoInterval, o.Stats, feed, statsFile, cfgFile, o.Adapter);
+                if (code == ExitGpuInitFailed) {
+                    WriteError("GPU 初始化失败，弹幕窗退出（DIB 渲染已移除，没有其它渲染器可回退）");
                 }
             } catch (Exception ex) {
                 WriteError("运行失败: " + ex.GetType().Name + ": " + ex.Message);
@@ -193,7 +177,6 @@ namespace DanmakuOverlay
                     case "Region":       o.Region = ParseEnum(name, value, RegionValues); break;
                     case "Feed":         o.Feed = value; break;
                     case "DemoInterval": o.DemoInterval = ParseInt(name, value); break;
-                    case "Renderer":     o.Renderer = ParseEnum(name, value, RendererValues); break;
                     case "Adapter":      o.Adapter = ParseEnum(name, value, AdapterValues); break;
                     default:             throw new UsageException("未知参数 '-" + body + "'");
                 }
