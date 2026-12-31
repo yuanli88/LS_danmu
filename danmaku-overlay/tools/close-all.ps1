@@ -1,4 +1,4 @@
-# 一键关闭弹幕叠加的所有服务（兜底脚本）
+﻿# 一键关闭弹幕叠加的所有服务（兜底脚本）
 # 优先走服务端接口让它正常退出；接口连不上（比如服务卡死）时再按命令行特征强杀。
 # 只匹配带本项目调试端口 + 项目路径的浏览器，不碰用户自己开的 Edge。
 $ErrorActionPreference = 'SilentlyContinue'
@@ -33,6 +33,8 @@ if ($browsers.Count -gt 0) {
 }
 
 Stop-ByMarker 'danmaku-dib.ps1' "Name='powershell.exe'" '弹幕窗'
+# 原生 exe 弹幕窗：只认进程名 danmaku-overlay.exe 且命令行里带这个 exe 名的进程（即本项目拉起的弹幕层）
+Stop-ByMarker 'danmaku-overlay.exe' "Name='danmaku-overlay.exe'" '弹幕窗（原生 exe）'
 
 $conns = @(Get-NetTCPConnection -State Listen -LocalPort 8787 -ErrorAction SilentlyContinue)
 if ($conns.Count -gt 0) {

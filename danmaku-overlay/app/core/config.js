@@ -51,6 +51,8 @@ const FRAME_BEAT = !flag('no-frame-beat');
 const UI_HTML = path.join(__dirname, '..', 'control.html');
 const ASSETS = path.join(__dirname, '..', 'assets');
 const OVERLAY_SCRIPT = path.join(ROOT, 'app', 'danmaku-dib.ps1');
+// 原生弹幕窗（net48 WinExe，参数与 danmaku-dib.ps1 同名同义）；存在时优先用它，缺失回退 ps1
+const OVERLAY_EXE = path.join(ROOT, 'bin', 'danmaku-overlay.exe');
 
 // 抓弹幕浏览器切换：runtime/browser-config.json。type 选浏览器，exe 显式覆盖 type 探测；
 // uiType / uiExe 是面板 --app 小窗用的（由 控制中心.bat 读），语义同上。
@@ -494,7 +496,7 @@ module.exports = {
   ROOT, args, flag, opt,
   RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE, ROOM_TIDY_FILE, PAGE_CLEAN_FILE, ROOMS_FILE, LOSSLESS_CFG_FILE,
   DRAMA_FEED_FILE, SOURCE_FILE, DRAMA_CFG_FILE,
-  PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_SCRIPT,
+  PORT, DRAMA_PORT, PROFILE, LIVE_URL, UI, UI_PORT, KEEP_PAGE_DANMAKU, FRAME_BEAT, UI_HTML, ASSETS, OVERLAY_SCRIPT, OVERLAY_EXE,
   BROWSER_CFG_FILE, BROWSER_DEFAULT, BROWSER_TYPES, BROWSER_PROCS, BROWSER_PATHS, BROWSER_ORDER, EDGE_ONLY_FLAGS,
   loadBrowserCfg, browserCandidates, resolveBrowser, profileDir,
   BROWSERS, PS_EXE, readExpr, hideExpr,

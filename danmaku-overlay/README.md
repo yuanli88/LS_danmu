@@ -41,6 +41,7 @@ danmaku-overlay/
 ├── start-bg.vbs             隐藏启动器（仓库根目录，给控制端一个看不见的控制台）
 ├── bin/                     其他入口脚本
 │   ├── 弹幕叠加.bat
+│   ├── danmaku-overlay.exe  弹幕窗原生 exe（优先用；缺失或 DA_OVERLAY_ENGINE=ps1 回退 danmaku-dib.ps1）
 │   ├── 短剧播放器-调试.bat  带 WebView2 调试端口（9223）启动短剧播放器
 │   └── 钉弹幕窗.bat
 ├── app/
@@ -109,6 +110,7 @@ danmaku-overlay/
 
 两套来源**互不串台**：弹幕窗启动时由后端按当前来源传 `-Feed` 参数（`danmaku-dib.ps1 -Feed <路径>`），
 抖音读 `danmaku.jsonl`，短剧读 `danmaku-drama.jsonl`。同一时刻只跑一个来源（侧栏底部「弹幕来源」分段控件切换）。
+弹幕窗优先用原生 exe `bin\danmaku-overlay.exe`（参数与 `danmaku-dib.ps1` 同名同义，同一份 `-Feed` 等参数）；exe 缺失或设置环境变量 `DA_OVERLAY_ENGINE=ps1` 时回退 `app\danmaku-dib.ps1`。
 
 配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`/渲染方式 `renderer`/GPU 选卡 `gpuAdapter`，
 其中透明度、`laneGap`、`queuePolicy` 改文件即时生效，其余重启弹幕窗生效；`queuePolicy` 取 `queue`（默认，排队等空位）或 `drop`（直接丢弃）；
@@ -382,6 +384,7 @@ node tools/make-icon.js app/assets/icon-master-big.png app/assets app/assets/ico
 - `danmaku-dib.ps1` 需要一个**有控制台**的环境。控制端若完全没有控制台（`CREATE_NO_WINDOW`），
   弹幕窗的 powershell 会以代码 5 静默退出；只要继承到任一控制台（哪怕窗口不可见）就正常。
   所以不要用「无控制台」的方式起控制端。
+  弹幕窗现在优先用原生 exe `bin\danmaku-overlay.exe`（不依赖 powershell），只有 exe 缺失或 `DA_OVERLAY_ENGINE=ps1` 回退到 `danmaku-dib.ps1` 时才受这条限制。
 - 根目录 `控制中心.bat` 通过 `start-bg.vbs`（ShellExecute + SW_HIDE）把控制端放进一个
   **窗口不可见、但确实存在**的控制台：bat 秒退、黑窗口自己关掉，日志在 `runtime/server.log`。
   不能用 `start /B`（和本窗口共用控制台，node 活着窗口就关不掉，关窗口会连带杀掉 node），

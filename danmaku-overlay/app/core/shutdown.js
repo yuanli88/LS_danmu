@@ -12,8 +12,14 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 const cfg = require('./config');
 
+// PowerShell 单引号字面量：反斜杠在单引号字符串里没有转义含义。
+// 不能用 JSON.stringify——它把路径里的 \ 写成 \\，PowerShell 当字面量收下，Contains 永远匹配不上
+function psQuote(s) {
+  return "'" + String(s).replace(/'/g, "''") + "'";
+}
+
 function queryPids(marker, nameFilter) {
-  const ps = `$m=${JSON.stringify(marker)}; Get-CimInstance Win32_Process -Filter ${JSON.stringify(nameFilter)} | `
+  const ps = `$m=${psQuote(marker)}; Get-CimInstance Win32_Process -Filter ${JSON.stringify(nameFilter)} | `
     + `Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($m) } | `
     + `ForEach-Object { $_.ProcessId }`;
   try {
@@ -67,9 +73,15 @@ function closeBrowser() {
   return killTree(Array.from(pids), '抓弹幕浏览器');
 }
 
-// 上一轮服务遗留的弹幕窗（本轮 runtime.overlay 里没有句柄，stopOverlay 管不到）
+// 上一轮服务遗留的弹幕窗（本轮 runtime.overlay 里没有句柄，stopOverlay 管不到）。
+// 两种引擎都清：老的 PowerShell 弹幕窗（命令行含 danmaku-dib.ps1）和原生 exe
+// （overlay.js 用绝对路径 spawn，命令行里含 bin\danmaku-overlay.exe 全路径）；
+// exe 按进程名 danmaku-overlay.exe 过滤 + 命令行含全路径，不会误杀同名以外的进程
 function closeOrphanOverlay() {
-  return killTree(queryPids(cfg.OVERLAY_SCRIPT, "Name='powershell.exe'"), '遗留弹幕窗');
+  const pids = new Set();
+  for (const pid of queryPids(cfg.OVERLAY_SCRIPT, "Name='powershell.exe'")) pids.add(pid);
+  for (const pid of queryPids(cfg.OVERLAY_EXE, "Name='danmaku-overlay.exe'")) pids.add(pid);
+  return killTree(Array.from(pids), '遗留弹幕窗');
 }
 
 module.exports = { closeBrowser, closeOrphanOverlay };
