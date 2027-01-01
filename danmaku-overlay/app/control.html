@@ -209,16 +209,8 @@
   /* 日志页：卡片吃满 main 的剩余高度，滚动条落在 pre 里，不带动整页 */
   #page-log{flex:1; min-height:0}
 
-  /* 设置页：顶部胶囊索引 + 三张同级卡片（弹幕显示 / 过滤 / 直播页整理）。
+  /* 设置页：三张同级卡片（弹幕显示 / 过滤 / 直播页整理）。
      每张卡片只有外层 section.card 一条外框，内部不套框；行 = 左标签固定 88px + 右控件。 */
-  .set-index{display:flex; flex-wrap:wrap; gap:8px}
-  .set-idx{
-    display:inline-flex; align-items:center; justify-content:center;
-    height:28px; padding:6px 14px; border-radius:999px; font-size:12px; font-weight:500;
-    background:var(--panel); border:1px solid var(--line); color:var(--text); cursor:pointer;
-    transition:border-color .15s, background .15s;
-  }
-  .set-idx:hover:not(:disabled){border-color:var(--line-control); background:var(--surface-hover)}
   .set-card{scroll-margin-top:12px}
   .set-card .sec-h{margin-bottom:14px}
   .set-h{display:inline-flex; align-items:center; gap:8px}
@@ -684,12 +676,6 @@
       </section>
 
       <section class="page" data-page="settings" id="page-settings" aria-labelledby="page-title" hidden>
-  <nav class="set-index" aria-label="设置分区">
-    <button type="button" class="set-idx" data-jump="set-display">1 弹幕显示</button>
-    <button type="button" class="set-idx" data-jump="set-filter">2 过滤</button>
-    <button type="button" class="set-idx only-dy" data-jump="set-live">3 直播页整理</button>
-  </nav>
-
   <section class="card set-card" id="set-display" aria-labelledby="h-display">
     <h2 class="sec-h set-h" id="h-display">弹幕显示</h2>
     <div class="tune">
@@ -1887,10 +1873,6 @@ function showPage(key, opts){
 }
 document.querySelectorAll('.nav-item').forEach((b) => {
   b.addEventListener('click', () => showPage(b.dataset.page, { focus: true }));
-});
-// 设置页顶部索引：滚到对应卡片并把焦点移到卡片标题（不改 hash）
-document.querySelectorAll('.set-idx').forEach((b) => {
-  b.addEventListener('click', () => jumpToSection(b.dataset.jump, true));
 });
 window.addEventListener('hashchange', () => showPage(pageFromHash(), { focus: true, jump: jumpFromHash() }));
 // 总览「查看日志」按钮走同一个 showPage
