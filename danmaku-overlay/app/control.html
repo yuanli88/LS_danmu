@@ -218,7 +218,7 @@
   button:active:not(:disabled){transform:translateY(1px)}
   button:disabled{opacity:.45; cursor:default}
   /* 开始/停止抓弹幕：实心青 ↔ 实心红，两态都是整页最抢眼的色块，一眼能定位。
-     （用 #b-start 限定，避免和常用直播间列表里的 button.go 撞名）
+     （用 #b-start 限定，避免和关注直播间列表里的 button.go 撞名）
      对比度（字/底）：夜间 青 12.3:1、红 5.0:1（hover 4.7:1）；白天 青 5.6:1、红 5.7:1，均过 WCAG AA */
   #b-start{flex:none; border-color:transparent; background:var(--btn-go-bg); color:var(--btn-go-fg); font-weight:600; padding:12px 22px; font-size:15px}
   #b-start:hover:not(:disabled){border-color:transparent; background:var(--btn-go-hover)}
@@ -336,6 +336,18 @@
   section.card{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-card); padding:20px 22px;
     box-shadow:var(--shadow-card)}
 
+  /* 总览速览卡（#sec-actions）：左栏快捷操作 / 右栏关注直播间，宽度比 1:2。
+     外层 section.card 是唯一边框，两栏之间只有一条挂在右栏上的竖分隔线（右栏隐藏则线消失）。 */
+  .am-card{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+  .am-quick{min-width:0; padding-right:20px}
+  .am-quick .quick-actions{flex-direction:column; align-items:stretch}
+  .am-quick .card-tips{border-top:0; padding-top:0}
+  .am-rooms{min-width:0; border-left:1px solid var(--line); padding-left:20px}
+  .am-rooms input[type=text]{max-width:none}
+  /* 短剧来源：右栏隐藏，左栏独占整行，不留空列与多余分隔线 */
+  body.src-drama .am-card{grid-template-columns:minmax(0,1fr)}
+  body.src-drama .am-quick{padding-right:0}
+
   /* 指标卡：三张主指标，数值用正文色，青色只给选中/主操作/焦点/命中 */
   .metrics{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px}
   .metric{background:var(--panel-2); border:0; border-radius:10px; padding:15px 17px; min-width:0}
@@ -433,6 +445,10 @@
     #page-log{flex:none; min-height:0}
     #page-log .logs{min-height:max(260px, calc(100vh - 340px))}
     .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    /* 速览卡改为上下堆叠：快捷操作在上、关注直播间在下，横分隔线挂右栏（短剧隐藏右栏即无线） */
+    .am-card{grid-template-columns:minmax(0,1fr)}
+    .am-quick{padding-right:0}
+    .am-rooms{border-left:0; border-top:1px solid var(--line); padding-left:0; padding-top:16px; margin-top:16px}
   }
   @media (max-width:600px){
     .metrics{grid-template-columns:1fr}
@@ -541,7 +557,7 @@
     <header class="content-top">
       <div class="ct-text">
         <h2 id="page-title" tabindex="-1">总览</h2>
-        <p id="page-desc">当前状态、快捷操作与常用直播间</p>
+        <p id="page-desc">当前状态、快捷操作与关注直播间</p>
       </div>
       <button id="b-start" title="开始抓弹幕并打开弹幕窗">开始抓弹幕</button>
     </header>
@@ -616,27 +632,29 @@
     </details>
   </section>
 
-  <!-- 快捷操作：原顶栏的打开抖音 / 启动小黄鸭挪到这里；短剧下 #b-open 仍由 paint() 隐藏 -->
-  <section class="card" id="sec-quick" aria-labelledby="h-quick">
-    <h2 class="sec-h" id="h-quick">快捷操作</h2>
-    <div class="quick-actions">
-      <button id="b-open">打开抖音</button>
-      <button id="b-ls" title="启动小黄鸭（Lossless Scaling）补帧软件">启动小黄鸭</button>
-      <button id="b-goto-log" type="button">查看日志</button>
+  <!-- 总览速览：同一张卡内左右两栏（1:2）。左栏快捷操作（短剧下保留并占满整行），右栏关注直播间（only-dy，短剧下整栏隐藏，
+       连接两栏的竖分隔线挂在右栏上，右栏隐藏线也消失）。短剧下 #b-open 仍由 paint() 隐藏 -->
+  <section class="card am-card" id="sec-actions" aria-labelledby="h-quick h-rooms">
+    <div class="am-quick" role="group" aria-labelledby="h-quick">
+      <h2 class="sec-h" id="h-quick">快捷操作</h2>
+      <div class="quick-actions">
+        <button id="b-open">打开抖音</button>
+        <button id="b-ls" title="启动小黄鸭（Lossless Scaling）补帧软件">启动小黄鸭</button>
+        <button id="b-goto-log" type="button">查看日志</button>
+      </div>
+      <!-- 抓弹幕浏览器：只读展示 /api/state 的 browserType/browserExe，改浏览器改 runtime/browser-config.json -->
+      <p class="card-tips"><span id="s-browser-type">浏览器：—</span></p>
     </div>
-    <!-- 抓弹幕浏览器：只读展示 /api/state 的 browserType/browserExe，改浏览器改 runtime/browser-config.json -->
-    <p class="card-tips"><span id="s-browser-type">浏览器：—</span></p>
-  </section>
-
-  <section class="card rooms only-dy" id="sec-rooms" aria-labelledby="h-rooms">
-    <h2 class="sec-h" id="h-rooms">常用直播间</h2>
-    <div class="row">
-      <input type="text" id="room-input" maxlength="300" aria-label="直播间链接或房间号" placeholder="粘贴直播间链接或房间号，回车添加">
-      <button id="room-add" class="chip">添加</button>
-      <button id="room-cur" class="chip" title="点「开始抓弹幕」读到直播间后可收藏当前">收藏当前</button>
-      <span class="tip" id="room-sum"></span>
+    <div class="am-rooms only-dy" role="group" aria-labelledby="h-rooms">
+      <h2 class="sec-h" id="h-rooms">关注直播间</h2>
+      <div class="row">
+        <input type="text" id="room-input" maxlength="300" aria-label="直播间链接或房间号" placeholder="粘贴直播间链接或房间号，回车添加">
+        <button id="room-add" class="chip">添加</button>
+        <button id="room-cur" class="chip" title="点「开始抓弹幕」读到直播间后可收藏当前">收藏当前</button>
+        <span class="tip" id="room-sum"></span>
+      </div>
+      <div class="roomlist" id="roomlist"></div>
     </div>
-    <div class="roomlist" id="roomlist"></div>
   </section>
       </section>
 
@@ -1388,7 +1406,7 @@ $('log-copy').onclick = async () => {
   }
 };
 
-// 常用直播间：快速链接不是 <a>，点击走后端在抓弹幕浏览器里原地切房。
+// 关注直播间：快速链接不是 <a>，点击走后端在抓弹幕浏览器里原地切房。
 // 列表结构变化才重建，避免每秒刷新把 hover / 焦点冲掉
 let roomsSig = '';
 function renderRooms(rm){
@@ -1399,7 +1417,7 @@ function renderRooms(rm){
   $('room-cur').title = curRoom ? '把当前正在看的直播间加进常用' : '先点「开始抓弹幕」，读到当前直播间后才能收藏';
   $('room-sum').textContent = list.length
     ? ''
-    : '还没有常用直播间：进直播间后点「收藏当前」，或粘贴链接添加';
+    : '还没有关注直播间：进直播间后点「收藏当前」，或粘贴链接添加';
   const sig = curRoom + '|' + list.map((r) => r.room + ':' + (r.anchor || '')).join(',');
   if (sig === roomsSig) return;
   roomsSig = sig;
@@ -1794,7 +1812,7 @@ document.addEventListener('keydown', (e) => {
 // 切页只改 .page[hidden]、菜单 aria-current 和标题文案，不 reload、不重新请求数据，
 // 也不碰任何输入值/日志跟随状态；refresh() 每秒重绘不会把页面拽回去。
 const PAGES = {
-  overview: { title: '总览', desc: '当前状态、快捷操作与常用直播间' },
+  overview: { title: '总览', desc: '当前状态、快捷操作与关注直播间' },
   log:      { title: '日志', desc: '运行日志，最多保留最近 120 行' },
   display:  { title: '弹幕显示', desc: '区域、字号、流速、透明度与渲染方式' },
   filter:   { title: '过滤', desc: '冷却、去重与关键词屏蔽' },

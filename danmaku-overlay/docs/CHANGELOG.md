@@ -1869,3 +1869,12 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - `tools/test/unit.test.js`：更新 config / buildOverlayLaunch 用例（旧 `renderer` 字段被忽略、argv 无 `-Renderer`、无 ps1 回退），共 22 条。
 - 文档：README 删 DIB / ps1 说明；`docs/NOTES-gpu-parity.md`、`docs/TODO-gpu-rendering.md`、`docs/TODO-native-overlay.md` 顶部标历史归档。
 - 验证：`node tools/check-syntax.js` 25 文件通过；`npm test` 22/22；`tools/build-overlay.ps1` 构建成功（61440 字节 exe）；隔离 `-Demo -Stats` 冒烟 `renderer=gpu`、约 163 fps；`DANMAKU_GPU_SELFTEST_INITFAIL=1` 退出码 10 并打印原因；`-Renderer gpu` 报未知参数（退出码 1）。未 git commit。
+
+## 六十一、总览「快捷操作 / 关注直播间」合并为同一张左右两栏卡（2027-01-01）
+
+需求：控制中心总览页原「快捷操作」卡与「常用直播间」卡合并为一张卡内左右两栏（宽度比 1:2），栏目标题改「关注直播间」，快捷操作三个按钮改竖排三行；短剧来源下右栏整栏隐藏、左栏占满整行。
+
+- **`app/control.html`（结构）**：两张 `section.card`（`#sec-quick` / `#sec-rooms`）合并为 `<section class="card am-card" id="sec-actions" aria-labelledby="h-quick h-rooms">`；左栏 `div.am-quick`（`role="group"` `aria-labelledby="h-quick"`）保留 `h2#h-quick`、`.quick-actions` 三按钮（`#b-open` / `#b-ls` / `#b-goto-log` 的 id、文案、title 不变）与 `p.card-tips > span#s-browser-type`；右栏 `div.am-rooms.only-dy`（`role="group"` `aria-labelledby="h-rooms"`）保留 `h2#h-rooms`（「关注直播间」）、`.row` 内 `#room-input` / `#room-add` / `#room-cur` / `#room-sum` 与 `#roomlist`。`only-dy` 只挂在右栏，短剧下左栏仍显示；`#b-open` 仍由脚本 `paint()` 隐藏。
+- **`app/control.html`（样式）**：新增 `.am-card`（`display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr)`）、`.am-quick`（`padding-right:20px`，`.quick-actions` 改 `flex-direction:column; align-items:stretch`，`.card-tips` 去顶部虚线）、`.am-rooms`（`border-left:1px solid var(--line)` + `padding-left:20px`，`input[type=text]{max-width:none}`）、`body.src-drama .am-card{grid-template-columns:minmax(0,1fr)}`；分隔线只挂在右栏，短剧隐藏右栏时线也不留。≤899px 断点内改上下堆叠：`.am-quick{padding-right:0}`、`.am-rooms{border-left:0; border-top:1px solid var(--line); padding-left:0; padding-top:16px; margin-top:16px}`。整卡只保留外层 `section.card` 一条边框，`.room` 仍为 `--panel-2` 底色 `border:0`，可交互控件轮廓不变，沿用现有变量无硬编码颜色。
+- **文案**：总览页 `#page-desc`、`PAGES.overview.desc`、`renderRooms()` 空态提示「还没有关注直播间：…」及 HTML/JS 注释里的「常用直播间」统一改「关注直播间」；未改任何 id、函数名、接口路径、localStorage 键名。`README.md` 对应用户可见文案同步（命令/路径未动）。
+- **验证**：node 脚本核对 `<style>` 大括号配平、`<section>`/`</section>` 与 `<div>`/`</div>` 数量配平、`#room-input`/`#room-add`/`#room-cur`/`#room-sum`/`#roomlist`/`#b-open`/`#b-ls`/`#b-goto-log`/`#s-browser-type`/`#h-quick`/`#h-rooms` 均存在且唯一；`app/control.html` 内无「常用直播间」残留；未启动服务/浏览器，未动 runtime 文件。

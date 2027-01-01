@@ -19,7 +19,7 @@
 控制台流程：**打开抖音 → 挑直播间 → 开始抓弹幕**（同时打开弹幕窗，再点一次两个一起停），地址 `http://127.0.0.1:8787`。
 双击 `控制中心.bat` 只打开控制面板，不会自动拉起抓弹幕浏览器；需要时点面板里的「打开抖音」（浏览器已经开着不会重复开）。
 界面是左侧菜单 + 5 个分类页：**运行**（总览、日志）/ **设置**（弹幕显示、过滤、直播页整理）；当前页记在地址 hash（`#overview/#log/#display/#filter/#live`），刷新停在原页；「开始/停止抓弹幕」常驻内容区顶部条，来源 / 主题 / 一键全部退出在侧栏底部。
-收藏在「总览」页的「常用直播间」卡，点条目会在抓弹幕浏览器里**原地切房**，不新开窗口。
+收藏在「总览」页的「关注直播间」栏，点条目会在抓弹幕浏览器里**原地切房**，不新开窗口。
 双击后黑窗口会自己关掉（控制端跑在隐藏控制台里），只剩面板窗口。
 弹幕层是全屏透明穿透窗口，点不到，关闭按 `Ctrl+Alt+D`。
 
@@ -67,7 +67,7 @@ danmaku-overlay/
 │   │   ├── room-tidy.js     进房自动整理：合成事件关画面弹幕
 │   │   ├── page-clean.js    画面清理：注入 <style id="dyget-page-clean"> 隐藏送礼条/特效/顶栏等（四档）
 │   │   ├── frame-keepalive.js 帧节拍维持器：注入每帧微动的小元素，稳定小黄鸭补帧输入帧
-│   │   ├── rooms.js         常用直播间：收藏落盘，房间号与链接归一
+│   │   ├── rooms.js         关注直播间：收藏落盘，房间号与链接归一
 │   │   ├── lossless.js      小黄鸭（Lossless Scaling）：路径探测、运行状态缓存、一键启动
 │   │   └── overlay.js       弹幕窗进程起停 + 统计回报
 │   └── ui/                  控制台 HTTP 层
@@ -116,7 +116,7 @@ danmaku-overlay/
 `keyword-filter.json`（关键词，**两套来源共用**）、`danmaku-config.json`（抖音上屏冷却）、
 `room-tidy-config.json`（进房自动整理）、
 `page-clean-config.json`（画面清理档位，默认 `{"preset":1,"fullscreenOnly":false}`）、
-`rooms.json`（常用直播间）、
+`rooms.json`（关注直播间）、
 `source-config.json`（当前来源 `{"source":"douyin"|"drama"}`，默认 `douyin`）、
 `drama-config.json`（短剧过滤：`{cooldown, scope, dedup, earlyMs}`）、
 `browser-config.json`（抓弹幕浏览器与面板小窗浏览器：`{type, exe, uiType, uiExe}`，默认 `{"type":"auto","exe":"","uiType":"auto","uiExe":""}`；
@@ -185,7 +185,7 @@ danmaku-overlay/
 **控制中心**
 
 侧栏底部「弹幕来源」分段控件：`抖音直播` / `短剧播放器`。切换会停掉当前抓取并关闭弹幕窗（feed 不同，弹幕窗需按新来源的
-`-Feed` 重启）；短剧模式下隐藏抖音专属的内容与菜单（总览页的常用直播间、快捷操作里的「打开抖音」、侧栏「直播页整理」菜单和页面，停在 `#live` 会自动回到总览），并把短剧信息并入对应卡片：
+`-Feed` 重启）；短剧模式下隐藏抖音专属的内容与菜单（总览页的关注直播间、快捷操作里的「打开抖音」、侧栏「直播页整理」菜单和页面，停在 `#live` 会自动回到总览），并把短剧信息并入对应卡片：
 运行状态卡折叠详情里显示剧集名、播放进度、短剧连接、自带弹幕隐藏状态、上屏延迟，漏斗改读短剧漏斗（去重 / 冷却 / 关键词 / 跳过）。
 
 短剧模式的接口差异：`/api/start` 检查 9223 是否在线；`/api/danmaku/config` 改的是 `drama-config.json`；
@@ -288,9 +288,9 @@ danmaku-overlay/
 - **接口**：`POST /api/lossless/launch`（启动；已在运行则返回「已经在运行了」，没手动路径时顺手记住运行中进程路径；启动后约 1.5 秒复查进程，没起来如实报失败；在途防连点）、`POST /api/lossless/detect`（强制重新探测并返回 `{ok, note, running, pid, exe, source, candidates}`）、`POST /api/lossless/path {path}`（保存 / 清除手动路径，非法返回 `ok:false`）。`/api/state` 的 `lossless` 字段（`{running, exe, source, saved}`）只读缓存、不阻塞每秒轮询（缓存 10 秒，过期后台异步刷新）。
 - 启动只用 `spawn(exe, [], {detached:true, stdio:'ignore', cwd:exe所在目录})`，不经过 shell 拼字符串。
 
-## 常用直播间（快速链接）
+## 关注直播间（快速链接）
 
-控制中心「总览」页的「常用直播间」卡收藏常看的主播（仅抖音来源显示），点条目就在**抓弹幕浏览器里原地切房**，不新开窗口/标签。
+控制中心「总览」页的「关注直播间」栏收藏常看的主播（仅抖音来源显示），点条目就在**抓弹幕浏览器里原地切房**，不新开窗口/标签。
 收藏落盘 `runtime/rooms.json`（`{rooms:[{room, anchor, url, addedAt}]}`，最多 30 个，删掉文件即清空）。
 
 **为什么不能用普通 `<a href>`**：面板自己跑在 `ui-profile` 的 Edge/Chrome `--app` 窗口里（`控制中心.bat`，可用 `DA_UI_BROWSER=edge|chrome` 或 `browser-config.json` 的 `uiType`/`uiExe` 选），和抓弹幕用的调试浏览器
