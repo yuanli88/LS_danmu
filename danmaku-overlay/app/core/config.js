@@ -198,14 +198,32 @@ const OPACITY_MIN = 0.2;       // 再低就基本看不清了，留个下限免�
 const OPACITY_MAX = 1;
 const clampOpacity = (v) => Math.min(OPACITY_MAX, Math.max(OPACITY_MIN, Math.round(v * 100) / 100));
 
-// 流速：每秒横移多少像素。60 约 32 秒穿过 1920，600 约 3.2 秒
-const SPEED_MIN = 60;
-const SPEED_MAX = 600;
-const clampSpeed = (v) => {
+// 字号三档：小 / 中 / 大（像素）。中固定 20
+const FONT_TIERS = [
+  { key: 'small', label: '小', value: 16 },
+  { key: 'medium', label: '中', value: 20 },
+  { key: 'large', label: '大', value: 26 },
+];
+// 流速三档：慢 / 快 / 特快（像素每秒）。快固定 130
+const SPEED_TIERS = [
+  { key: 'slow', label: '慢', value: 90 },
+  { key: 'fast', label: '快', value: 130 },
+  { key: 'faster', label: '特快', value: 180 },
+];
+// 非档位值（旧配置里的 30 / 60 之类）按最近档位归一，保证控制中心高亮和弹幕窗实际用的值一致
+const snapTier = (tiers, v) => {
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
-  return Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(n)));
+  let best = tiers[0];
+  for (const t of tiers) if (Math.abs(t.value - n) < Math.abs(best.value - n)) best = t;
+  return best.value;
 };
+const FONT_MIN = FONT_TIERS[0].value;
+const FONT_MAX = FONT_TIERS[FONT_TIERS.length - 1].value;
+const SPEED_MIN = SPEED_TIERS[0].value;
+const SPEED_MAX = SPEED_TIERS[SPEED_TIERS.length - 1].value;
+const clampFontSize = (v) => snapTier(FONT_TIERS, v);
+const clampSpeed = (v) => snapTier(SPEED_TIERS, v);
 
 // 满屏（所有轨道都占着）时新弹幕怎么处理：
 //   queue（默认）— 排队，等轨道空出来再上屏
@@ -219,11 +237,12 @@ const QUEUE_POLICIES = ['queue', 'drop'];
 const ADAPTERS = ['auto', 'discrete', 'integrated'];
 
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30, opacity: 0.95, speed: 180, queuePolicy: 'queue', gpuAdapter: 'auto' };
+  const cfg = { region: 'full', fontSize: 20, opacity: 0.95, speed: 130, queuePolicy: 'queue', gpuAdapter: 'auto' };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
-    if (Number.isFinite(saved.fontSize)) cfg.fontSize = saved.fontSize;
+    const fontSize = clampFontSize(saved.fontSize);
+    if (fontSize !== null) cfg.fontSize = fontSize;
     if (Number.isFinite(saved.opacity)) cfg.opacity = clampOpacity(saved.opacity);
     const speed = clampSpeed(saved.speed);
     if (speed !== null) cfg.speed = speed;
@@ -498,7 +517,8 @@ module.exports = {
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
-  SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, ADAPTERS,
+  FONT_TIERS, FONT_MIN, FONT_MAX, clampFontSize,
+  SPEED_TIERS, SPEED_MIN, SPEED_MAX, clampSpeed, QUEUE_POLICIES, ADAPTERS,
   COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   PAGE_CLEAN_PRESETS, PAGE_CLEAN_DEFAULT, PAGE_CLEAN_STYLE_ID, parsePageCleanPreset, pageCleanPreset, pageCleanCss, cleanExpr, loadPageCleanCfg,
   SOURCES, SOURCE_NAMES, loadSourceCfg, loadDramaCfg,

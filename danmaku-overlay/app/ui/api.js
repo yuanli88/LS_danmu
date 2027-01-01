@@ -114,7 +114,7 @@ async function snapshot() {
     } : null,
     overlayCfg: Object.assign({}, runtime.overlayCfg, {
       maxItems: cfg.maxItemsFor(runtime.overlayCfg.region),
-      speedMin: cfg.SPEED_MIN, speedMax: cfg.SPEED_MAX,
+      fontTiers: cfg.FONT_TIERS, speedTiers: cfg.SPEED_TIERS,
     }),
     // 命中数按来源取：短剧用 state.blocked（collector-drama 聚合），抖音用 stats.blocked
     filter: { keywords: runtime.keywords, blocked: isDrama ? state.blocked : stats.blocked },
@@ -409,10 +409,10 @@ function startUi() {
         if (p === '/api/overlay/config') {
           const body = await readBody(req);
           const region = ['full', 'half', 'quarter'].includes(body.region) ? body.region : runtime.overlayCfg.region;
-          let fontSize = Number(body.fontSize);
-          fontSize = Number.isFinite(fontSize) ? Math.min(60, Math.max(18, Math.round(fontSize))) : runtime.overlayCfg.fontSize;
-          let speed = Number(body.speed);
-          speed = Number.isFinite(speed) ? cfg.clampSpeed(speed) : runtime.overlayCfg.speed;
+          const tierFs = cfg.clampFontSize(body.fontSize);
+          const fontSize = tierFs !== null ? tierFs : runtime.overlayCfg.fontSize;
+          const tierSp = cfg.clampSpeed(body.speed);
+          const speed = tierSp !== null ? tierSp : runtime.overlayCfg.speed;
           let opacity = Number(body.opacity);
           opacity = Number.isFinite(opacity) && opacity > 0
             ? cfg.clampOpacity(opacity)
@@ -423,7 +423,7 @@ function startUi() {
           const curAdapter = runtime.overlayCfg.gpuAdapter || 'auto';
           const gpuAdapter = cfg.ADAPTERS.includes(body.gpuAdapter) ? body.gpuAdapter : curAdapter;
 
-          // 区域、字号、流速和 GPU 选卡是弹幕窗的启动参数，变了得重启；透明度、满屏策略是弹幕窗每 0.5 秒
+          // 区域、字号、流速和 GPU 选卡是弹幕窗的启动参数，变了得重启；不透明度、满屏策略是弹幕窗每 0.5 秒
           // 自己读文件的，所以它们变了不算 changed —— 拖动滑块/切换策略时不该把正在飘的弹幕全清掉
           const changed = region !== runtime.overlayCfg.region
             || fontSize !== runtime.overlayCfg.fontSize
@@ -447,7 +447,7 @@ function startUi() {
             return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: runtime.overlayCfg });
           }
           const liveNotes = [];
-          if (opacityChanged) liveNotes.push(`透明度 ${Math.round(opacity * 100)}%`);
+          if (opacityChanged) liveNotes.push(`不透明度 ${Math.round(opacity * 100)}%`);
           if (policyChanged) liveNotes.push(`满屏时${queuePolicy === 'drop' ? '丢弃' : '排队'}`);
           if (liveNotes.length) {
             return json(res, 200, {

@@ -112,8 +112,19 @@ test('config: 夹紧与档位', () => {
   assert.equal(cfg.clampCooldown('abc'), 0);
   assert.equal(cfg.clampCooldown(2.6), 3);
   assert.equal(cfg.clampSpeed('abc'), null);
-  assert.equal(cfg.clampSpeed(10), cfg.SPEED_MIN);
-  assert.equal(cfg.clampSpeed(999), cfg.SPEED_MAX);
+  assert.equal(cfg.clampSpeed(10), cfg.SPEED_MIN);       // 慢 90
+  assert.equal(cfg.clampSpeed(999), cfg.SPEED_MAX);      // 特快 180
+  assert.equal(cfg.clampSpeed(130), 130);                // 快
+  assert.equal(cfg.clampSpeed(60), 90);                  // 旧配置里的 60 归一到慢
+  assert.equal(cfg.clampSpeed(150), 130);                // 非档位值取最近档
+  assert.equal(cfg.clampFontSize('abc'), null);
+  assert.equal(cfg.clampFontSize(10), cfg.FONT_MIN);     // 小 16
+  assert.equal(cfg.clampFontSize(60), cfg.FONT_MAX);     // 大 26
+  assert.equal(cfg.clampFontSize(20), 20);               // 中
+  assert.equal(cfg.clampFontSize(30), 26);               // 旧默认 30 归一到最近档
+  assert.equal(cfg.clampFontSize(18), 16);
+  assert.deepEqual(cfg.FONT_TIERS.map((t) => t.value), [16, 20, 26]);
+  assert.deepEqual(cfg.SPEED_TIERS.map((t) => t.value), [90, 130, 180]);
   assert.equal(cfg.clampOpacity(1.5), 1);
   assert.equal(cfg.clampOpacity(0.01), 0.2);
   assert.equal(cfg.clampOpacity(0.954), 0.95);

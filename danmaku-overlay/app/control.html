@@ -695,19 +695,25 @@
         </div>
       </div>
       <div class="row">
-        <label class="k" for="op">透明度</label>
-        <input type="range" id="op" min="20" max="100" step="5" value="95" aria-label="透明度">
+        <label class="k" for="op">不透明度</label>
+        <input type="range" id="op" min="20" max="100" step="5" value="95" aria-label="不透明度">
         <span class="num" id="op-val" aria-hidden="true">95%</span>
       </div>
       <div class="row">
-        <label class="k" for="fs">字号<span class="tag warn">重启</span></label>
-        <input type="range" id="fs" min="18" max="60" step="1" value="30" aria-label="字号">
-        <span class="num" id="fs-val" aria-hidden="true">30</span>
+        <span class="k" id="fs-k">字号<span class="tag warn">重启</span></span>
+        <div class="chips" id="font-size" role="group" aria-labelledby="fs-k">
+          <button class="chip" data-fs="16" aria-pressed="false" title="字号 16 像素">小</button>
+          <button class="chip" data-fs="20" aria-pressed="false" title="字号 20 像素">中</button>
+          <button class="chip" data-fs="26" aria-pressed="false" title="字号 26 像素">大</button>
+        </div>
       </div>
       <div class="row">
-        <label class="k" for="sp">流速<span class="tag warn">重启</span></label>
-        <input type="range" id="sp" min="60" max="600" step="10" value="180" aria-label="流速（每秒横移像素）">
-        <span class="num" id="sp-val" aria-hidden="true">180</span>
+        <span class="k" id="sp-k">流速<span class="tag warn">重启</span></span>
+        <div class="chips" id="speed" role="group" aria-labelledby="sp-k">
+          <button class="chip" data-speed="90" aria-pressed="false" title="流速 90 像素每秒">慢</button>
+          <button class="chip" data-speed="130" aria-pressed="false" title="流速 130 像素每秒">快</button>
+          <button class="chip" data-speed="180" aria-pressed="false" title="流速 180 像素每秒">特快</button>
+        </div>
       </div>
       <div class="row">
         <span class="k"><span id="adapter-k">显卡</span><span class="tag warn">重启</span></span>
@@ -989,21 +995,16 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    const fs = $('fs');
-    // 正在拖的时候别被每秒的刷新拽回去
-    if (document.activeElement !== fs) {
-      fs.value = cfg.fontSize;
-      fs.setAttribute('aria-valuetext', cfg.fontSize + ' 像素');
-      $('fs-val').textContent = cfg.fontSize;
-    }
-    const sp = $('sp');
-    if (Number.isFinite(cfg.speedMin) && sp.min !== String(cfg.speedMin)) sp.min = String(cfg.speedMin);
-    if (Number.isFinite(cfg.speedMax) && sp.max !== String(cfg.speedMax)) sp.max = String(cfg.speedMax);
-    if (document.activeElement !== sp && Number.isFinite(cfg.speed)) {
-      sp.value = cfg.speed;
-      sp.setAttribute('aria-valuetext', cfg.speed + ' 像素每秒');
-      $('sp-val').textContent = cfg.speed;
-    }
+    document.querySelectorAll('#font-size .chip').forEach((b) => {
+      const on = Number(b.dataset.fs) === cfg.fontSize;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('#speed .chip').forEach((b) => {
+      const on = Number(b.dataset.speed) === cfg.speed;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     const op = $('op');
     if (document.activeElement !== op) {
       const pct = Math.round((Number.isFinite(cfg.opacity) ? cfg.opacity : 0.95) * 100);
@@ -1619,7 +1620,7 @@ $('ls-save').onclick = saveLsPath;
 $('ls-path').onkeydown = (e) => { if (e.key === 'Enter') saveLsPath(); };
 $('ls-detect').onclick = () => post('/api/lossless/detect');
 
-// 显示设置：区域三档、渲染方式两档、字号/流速/透明度滑块。区域、字号、流速和渲染方式改了会重启弹幕窗，透明度和满屏策略即时生效
+// 显示设置：区域三档 + 字号三档（小中大）+ 流速三档（慢快特快）+ 满屏策略 + 显卡选卡用按钮，不透明度用滑块。区域、字号、流速和显卡改了会重启弹幕窗，不透明度和满屏策略即时生效
 // 改配置的请求串成一条链，按发生顺序依次落地，不丢补丁（之前 cfgBusy 直接 return 会把后一个改动吞掉）
 let cfgChain = Promise.resolve();
 function applyCfg(patch){
@@ -1649,19 +1650,19 @@ $('adapters').onclick = (e) => {
   applyCfg({ gpuAdapter: b.dataset.adapter });
 };
 
-$('fs').oninput = () => {
-  $('fs-val').textContent = $('fs').value;
-  $('fs').setAttribute('aria-valuetext', $('fs').value + ' 像素');
+// 字号 / 流速三档（小中大、慢快特快）：都是弹幕窗启动参数，点选后由后端重启弹幕窗
+$('font-size').onclick = (e) => {
+  const b = e.target.closest('button[data-fs]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ fontSize: Number(b.dataset.fs) });
 };
-$('fs').onchange = () => { applyCfg({ fontSize: Number($('fs').value) }); };
-
-$('sp').oninput = () => {
-  $('sp-val').textContent = $('sp').value;
-  $('sp').setAttribute('aria-valuetext', $('sp').value + ' 像素每秒');
+$('speed').onclick = (e) => {
+  const b = e.target.closest('button[data-speed]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ speed: Number(b.dataset.speed) });
 };
-$('sp').onchange = () => { applyCfg({ speed: Number($('sp').value) }); };
 
-// 透明度：弹幕窗 500ms 读一次 overlay-config.json，所以拖的时候就能看到变化。
+// 不透明度：滑块值直接对应 opacity（100% = 完全不透明）。弹幕窗 500ms 读一次 overlay-config.json，所以拖的时候就能看到变化。
 // 请求串成一条链，保证按拖动顺序落地；静默发送是不想让每次拖动都弹一个提示
 let opTimer = 0;
 let opChain = Promise.resolve();

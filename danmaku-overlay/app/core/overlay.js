@@ -81,7 +81,7 @@ function startOverlay(extraArgs) {
     console.log(`弹幕窗起不来：${e.message}`);
   });
   const adapterName = { auto: '自动', discrete: '独显', integrated: '核显' }[adapter] || '自动';
-  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%，渲染 GPU（选卡 ${adapterName}））`);
+  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，流速 ${runtime.overlayCfg.speed}px/s，不透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%，渲染 GPU（选卡 ${adapterName}））`);
   return { ok: true, note: '已启动' };
 }
 

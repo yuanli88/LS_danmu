@@ -110,8 +110,8 @@ danmaku-overlay/
 抖音读 `danmaku.jsonl`，短剧读 `danmaku-drama.jsonl`。同一时刻只跑一个来源（侧栏底部「弹幕来源」分段控件切换）。
 弹幕窗是原生 exe `bin\danmaku-overlay.exe`（GPU 渲染唯一入口；DIB 渲染和 `danmaku-dib.ps1` 已删除，没有回退引擎）。
 
-配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`/GPU 选卡 `gpuAdapter`，
-其中透明度、`laneGap`、`queuePolicy` 改文件即时生效，其余重启弹幕窗生效；`queuePolicy` 取 `queue`（默认，排队等空位）或 `drop`（直接丢弃）；
+配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号（小 16 / 中 20 / 大 26）/不透明度/流速（慢 90 / 快 130 / 特快 180，单位像素每秒）/同轨最小间隔 `laneGap`/满屏策略 `queuePolicy`/GPU 选卡 `gpuAdapter`，
+其中不透明度（`opacity` 即不透明度，1 = 完全不透明）、`laneGap`、`queuePolicy` 改文件即时生效，其余重启弹幕窗生效；`queuePolicy` 取 `queue`（默认，排队等空位）或 `drop`（直接丢弃）；
 `gpuAdapter` 取 `auto`（默认，系统默认适配器）/`discrete`（独显）/`integrated`（核显），显式选卡失败自动回退 `auto`，再失败回退 WARP，仍失败则弹幕窗报 GPU 初始化失败退出（退出码 10）；实际使用的卡和生效模式会写进 `overlay-stats.json` 的 `adapter`/`adapterMode` 并在控制中心状态行显示；旧配置里的 `renderer` 字段会被忽略），
 `keyword-filter.json`（关键词，**两套来源共用**）、`danmaku-config.json`（抖音上屏冷却）、
 `room-tidy-config.json`（进房自动整理）、

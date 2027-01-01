@@ -1900,3 +1900,14 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **`app/control.html`（脚本）**：删除 `.set-idx` 的点击监听；`jumpToSection()`、`LEGACY_HASH`、`jumpFromHash()` 保留，旧链接 `#display/#filter/#live` 打开时仍自动落到设置页并滚到对应卡片，地址栏改写为 `#settings`。
 - **文档**：`danmaku-overlay/README.md` 去掉「顶部索引可跳转」与短剧模式下的「顶部『3 直播页整理』索引按钮」描述（命令/路径未动）。
 - **验证**：`<style>` 大括号 238/238 配平、`<div>` 105/105、`<section>` 9/9；`set-idx` / `set-index` / `data-jump` 在 `app/control.html` 中 0 处残留；两段内联脚本 `new Function` 通过，`node tools/check-syntax.js` 25 个文件通过，`npm test` 通过；未跑浏览器渲染。
+
+## 六十四、字号 / 流速改为三档按钮、滑块「透明度」更名「不透明度」（2027-01-01）
+
+需求：控制中心「透明度」滑块 100% 时弹幕不透明，名字容易被理解反；字号/流速滑块上限（60px、600px/s）太大根本用不到，改成三档——字号 小 / 中 / 大（中固定 20），流速 慢 / 快 / 特快（快固定 130）。
+
+- **`app/core/config.js`**：新增 `FONT_TIERS`（小 16 / 中 20 / 大 26）与 `SPEED_TIERS`（慢 90 / 快 130 / 特快 180），导出 `FONT_TIERS`/`FONT_MIN`/`FONT_MAX`/`clampFontSize`、`SPEED_TIERS`（`SPEED_MIN`/`SPEED_MAX` 随之变为 90/180）；`clampSpeed`、`clampFontSize` 改为「非有限值返回 null，其余按最近档位归一」（旧配置的 30→26、60→90、150→130 收敛到档位）；`loadOverlayCfg` 默认值改为 `fontSize:20`、`speed:130`，读文件时同样按档位归一。
+- **`app/ui/api.js`**：`/api/overlay/config` 的字号/流速校验改用 `clampFontSize`/`clampSpeed`（传非档位值取最近档，非法值保留旧值）；`/api/state` 的 `overlayCfg` 不再给 `speedMin`/`speedMax`，改为 `fontTiers`/`speedTiers`（`[{key,label,value}]`）。
+- **`app/control.html`**：字号、流速两行由 `<input type="range">` 换成 `.chips` 三按钮（`#font-size`：小 16 / 中 20 / 大 26；`#speed`：慢 90 / 快 130 / 特快 180，title 标像素值，仍带「重启」徽标），点选走 `applyCfg`（与区域相同，由后端重启弹幕窗）；删掉 `#fs`/`#sp`/`#fs-val`/`#sp-val` 及对应滑块事件，`paint()` 改为按 `cfg.fontSize`/`cfg.speed` 高亮对应档位；不透明度滑块标签、`aria-label` 改为「不透明度」（映射不变，100% = 完全不透明），并同步相关注释。
+- **文案**：`app/ui/api.js` 即时生效提示、`app/core/overlay.js` 启动日志、`README.md` 配置说明里的「透明度」统一改「不透明度」；README 补字号/流速三档数值。
+- **`tools/test/unit.test.js`**：更新 `clampSpeed` 用例并新增 `clampFontSize`、三档归一（含旧值 30/60/150、非档位 18/25/150、非法值）、`FONT_TIERS`/`SPEED_TIERS` 数值断言。
+- **验证**：`node tools/check-syntax.js` 25 文件通过；`npm test` 22/22；`app/control.html` 两段内联脚本 `new Function` 通过、`#font-size`/`#speed`/`#fs-k`/`#sp-k` 各 1 个、`data-fs`/`data-speed` 各 3 个；隔离实例 `--ui-port 8899 --runtime runtime/test-tier` 实测 `/api/state` 默认 `fontSize:20, speed:130`、`fontTiers` 小16/中20/大26、`speedTiers` 慢90/快130/特快180，`POST /api/overlay/config`：16→16、180→180、25→26、150→130、非法值「没有变化」保留旧值；测试实例已 `/api/shutdown-all` 并删除 `runtime/test-tier`。
