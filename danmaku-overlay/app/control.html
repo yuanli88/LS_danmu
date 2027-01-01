@@ -332,7 +332,6 @@
   .room .go:hover{background:var(--surface-hover); border-color:transparent}
   .room .go .nm{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .room .go.cur .nm{color:var(--signal)}
-  .room .go .rid{flex:none; font-size:12px; font-weight:400; color:var(--dim); font-variant-numeric:tabular-nums}
 
   section.card{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-card); padding:20px 22px;
     box-shadow:var(--shadow-card)}
@@ -355,6 +354,7 @@
   .now-dot.warnv{background:var(--warn)}
   .now-main{font-size:14px; font-weight:500; min-width:0; overflow-wrap:anywhere}
   .now-sub{font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums}
+  .now-sub:empty{display:none}
   .now-detail{margin-left:auto}
 
   /* 漏斗三段式 */
@@ -634,7 +634,7 @@
       <input type="text" id="room-input" maxlength="300" aria-label="直播间链接或房间号" placeholder="粘贴直播间链接或房间号，回车添加">
       <button id="room-add" class="chip">添加</button>
       <button id="room-cur" class="chip" title="点「开始抓弹幕」读到直播间后可收藏当前">收藏当前</button>
-      <span class="tip" id="room-sum">点一下直接在抓弹幕浏览器里打开</span>
+      <span class="tip" id="room-sum"></span>
     </div>
     <div class="roomlist" id="roomlist"></div>
   </section>
@@ -1030,9 +1030,9 @@ function paint(s){
     }
   } else {
     if (st.room || st.anchor) {
-      nowMain.textContent = (st.anchor || '未知主播') + ' · ' + (st.room || '—');
+      nowMain.textContent = st.anchor || '未知主播';
       nowMain.title = nowMain.textContent;
-      nowSub.textContent = [st.width && st.height ? st.width + '×' + st.height : '', st.quality || ''].filter(Boolean).join(' · ');
+      nowSub.textContent = '';
     } else {
       nowMain.textContent = '还没有开始抓取';
       nowMain.title = '';
@@ -1398,7 +1398,7 @@ function renderRooms(rm){
   $('room-cur').disabled = !curRoom;
   $('room-cur').title = curRoom ? '把当前正在看的直播间加进常用' : '先点「开始抓弹幕」，读到当前直播间后才能收藏';
   $('room-sum').textContent = list.length
-    ? '点一下直接在抓弹幕浏览器里打开'
+    ? ''
     : '还没有常用直播间：进直播间后点「收藏当前」，或粘贴链接添加';
   const sig = curRoom + '|' + list.map((r) => r.room + ':' + (r.anchor || '')).join(',');
   if (sig === roomsSig) return;
@@ -1413,22 +1413,19 @@ function renderRooms(rm){
     const go = document.createElement('button');
     go.className = 'go' + (r.room === curRoom ? ' cur' : '');
     go.dataset.room = r.room;
-    go.title = r.room === curRoom ? '当前正在看的直播间' : '在抓弹幕浏览器里切换到「' + (r.anchor || r.room) + '」';
+    go.title = r.room === curRoom ? '当前正在看的直播间' : '在抓弹幕浏览器里切换到「' + (r.anchor || '未命名直播间') + '」';
     go.setAttribute('aria-current', r.room === curRoom ? 'true' : 'false');
     const nm = document.createElement('span');
     nm.className = 'nm';
-    nm.textContent = r.anchor || ('直播间 ' + r.room);
-    const rid = document.createElement('span');
-    rid.className = 'rid';
-    rid.textContent = r.room;
-    go.append(nm, rid);
+    nm.textContent = r.anchor || '未命名直播间';
+    go.append(nm);
 
     const del = document.createElement('button');
     del.className = 'del';
     del.dataset.del = r.room;
     del.textContent = '×';
     del.title = '从常用里删掉';
-    del.setAttribute('aria-label', '从常用里删掉 ' + (r.anchor || r.room));
+    del.setAttribute('aria-label', '从常用里删掉 ' + (r.anchor || '未命名直播间'));
 
     row.append(go, del);
     box.appendChild(row);
