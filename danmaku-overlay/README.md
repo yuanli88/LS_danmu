@@ -18,7 +18,7 @@
 
 控制台流程：**打开抖音 → 挑直播间 → 开始抓弹幕**（同时打开弹幕窗，再点一次两个一起停），地址 `http://127.0.0.1:8787`。
 双击 `控制中心.bat` 只打开控制面板，不会自动拉起抓弹幕浏览器；需要时点面板里的「打开抖音」（浏览器已经开着不会重复开）。
-界面是左侧菜单 + 5 个分类页：**运行**（总览、日志）/ **设置**（弹幕显示、过滤、直播页整理）；当前页记在地址 hash（`#overview/#log/#display/#filter/#live`），刷新停在原页；「开始/停止抓弹幕」常驻内容区顶部条，来源 / 主题 / 一键全部退出在侧栏底部。
+界面是左侧菜单 + 3 个页面：**运行**（总览、日志）/ **设置**（一张设置页内分「1 弹幕显示 / 2 过滤 / 3 直播页整理」三张卡片，顶部索引可跳转）；当前页记在地址 hash（`#overview/#log/#settings`，旧链接的 `#display/#filter/#live` 自动落到设置页对应卡片后改写为 `#settings`），刷新停在原页；「开始/停止抓弹幕」常驻内容区顶部条，来源 / 主题 / 一键全部退出在侧栏底部。
 收藏在「总览」页的「关注直播间」栏，点条目会在抓弹幕浏览器里**原地切房**，不新开窗口。
 双击后黑窗口会自己关掉（控制端跑在隐藏控制台里），只剩面板窗口。
 弹幕层是全屏透明穿透窗口，点不到，关闭按 `Ctrl+Alt+D`。
@@ -185,7 +185,7 @@ danmaku-overlay/
 **控制中心**
 
 侧栏底部「弹幕来源」分段控件：`抖音直播` / `短剧播放器`。切换会停掉当前抓取并关闭弹幕窗（feed 不同，弹幕窗需按新来源的
-`-Feed` 重启）；短剧模式下隐藏抖音专属的内容与菜单（总览页的关注直播间、快捷操作里的「打开抖音」、侧栏「直播页整理」菜单和页面，停在 `#live` 会自动回到总览），并把短剧信息并入对应卡片：
+`-Feed` 重启）；短剧模式下隐藏抖音专属的内容与菜单（总览页的关注直播间、快捷操作里的「打开抖音」、设置页里的「直播页整理」卡片与顶部「3 直播页整理」索引按钮，`#live` 只落到设置页顶部、不跳卡片），并把短剧信息并入对应卡片：
 运行状态卡折叠详情里显示剧集名、播放进度、短剧连接、自带弹幕隐藏状态、上屏延迟，漏斗改读短剧漏斗（去重 / 冷却 / 关键词 / 跳过）。
 
 短剧模式的接口差异：`/api/start` 检查 9223 是否在线；`/api/danmaku/config` 改的是 `drama-config.json`；
@@ -238,7 +238,7 @@ danmaku-overlay/
 开关只合成点一次，点完轮询等状态到位，不会补点第二下把 toggle 点回去；
 单独回报 `done / already / failed`（失败原因写进日志，不假装成功），失败不影响抓弹幕。
 
-控制中心「直播页整理」页里只有「进房自动整理」勾选（默认开，配置在 `runtime/room-tidy-config.json`），不再有一键整理按钮；
+控制中心设置页「直播页整理」卡里只有「进房自动整理」勾选（默认开，配置在 `runtime/room-tidy-config.json`），不再有一键整理按钮；
 接口保留 `POST /api/room/tidy`（手动触发）与 `POST /api/room/tidy/config {auto}`，结果在 `/api/state` 的 `roomTidy` 字段。
 
 ## 画面清理（四档 CSS 隐藏）
@@ -261,7 +261,7 @@ danmaku-overlay/
 - 全局生效（不区分 H 全屏）；`fullscreenOnly: true` 时选择器会加 `body.xgplayer-fullscreen-parent ` 前缀（预留，未在 UI 暴露）。
 - 采集端 `connectTo` 连上就立即注入；主循环每 2 秒幂等补注一次（内容被冲掉/改坏会自动修复），
   换房、刷新后 ≤2 秒恢复。档位为 0 时只确认没有残留 style。
-- 控制中心「直播页整理」页里「画面清理」四档 chips（状态在总览页运行状态卡的展开详情里）；接口 `POST /api/page-clean {preset: 0..3}`（非法值回退当前档位，不报错），
+- 控制中心设置页「直播页整理」卡里「画面清理」四档 chips（状态在总览页运行状态卡的展开详情里）；接口 `POST /api/page-clean {preset: 0..3}`（非法值回退当前档位，不报错），
   状态在 `/api/state` 的 `pageClean` 字段；配置落盘 `runtime/page-clean-config.json`，旧格式（非数字 `preset`）回退默认第 1 档并重写。
 - 局限：主播烧录进视频流的贴片/文字去不掉；隐藏 `#BottomLayout` 会让窗口模式视频高度 +88px（实测 1360×732 → 1360×820），H 全屏下 `#BottomLayout` 高度本来就是 0。
 - 右侧边栏 `#RightBackgroundLayout`（402px）是 `#ContainerBackgroundLayout` 横向 flex 的子项，隐藏后左侧 `#LeftBackgroundLayout` 自动撑满（实测 1510→1912，视频 1920×1080 等比完整显示）；窗口模式与 H 全屏是同一容器，无需前缀区分。聊天区 DOM 只是不显示、页面仍在接收消息，不影响 WebSocket 旁听采集。
@@ -283,7 +283,7 @@ danmaku-overlay/
 第一次手动打开过小黄鸭之后，控制中心会自动记住它的位置（绿色版 / 自定义目录也能认出来）。
 
 - **路径自动检测顺序**（`app/core/lossless.js`，命中即停）：**已保存**（`runtime/lossless-config.json` 的 `exe`）→ **运行中进程**（`LosslessScaling` 进程自身的可执行文件路径，最准）→ **Steam**（注册表 `SteamPath` / `InstallPath` + `steamapps\libraryfolders.vdf` 里所有库目录下的 `steamapps\common\Lossless Scaling\LosslessScaling.exe`）→ **注册表**（卸载项 `DisplayName` 恰好为 `Lossless Scaling` 的 `InstallLocation` / `DisplayIcon`）。开始菜单快捷方式（`.lnk`）不探测（`WScript.Shell` COM 在本机被安全策略拦）。
-- **手动路径**在「显示」卡片底部「小黄鸭目录」：填安装目录即可（如 `D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling`，后端自动找目录下的 `LosslessScaling.exe`），直接填 exe 完整路径也认；保存时统一解析成 exe 完整路径落盘（留空保存 = 清除手动路径、切回自动检测），「重新检测」立即重新探测；下方状态行显示当前结果（如 `已自动找到（Steam）：…` / `已保存路径：…` / 小黄鸭运行中 / 未找到的提示）。
+- **手动路径**在设置页「弹幕显示」卡片底部「小黄鸭目录」：填安装目录即可（如 `D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling`，后端自动找目录下的 `LosslessScaling.exe`），直接填 exe 完整路径也认；保存时统一解析成 exe 完整路径落盘（留空保存 = 清除手动路径、切回自动检测），「重新检测」立即重新探测；下方状态行显示当前结果（如 `已自动找到（Steam）：…` / `已保存路径：…` / 小黄鸭运行中 / 未找到的提示）。
 - **配置文件**：`runtime/lossless-config.json`（`{"exe":"..."}`，只记手动保存 / 自动记住的路径，删掉文件就回到全自动检测）。
 - **接口**：`POST /api/lossless/launch`（启动；已在运行则返回「已经在运行了」，没手动路径时顺手记住运行中进程路径；启动后约 1.5 秒复查进程，没起来如实报失败；在途防连点）、`POST /api/lossless/detect`（强制重新探测并返回 `{ok, note, running, pid, exe, source, candidates}`）、`POST /api/lossless/path {path}`（保存 / 清除手动路径，非法返回 `ok:false`）。`/api/state` 的 `lossless` 字段（`{running, exe, source, saved}`）只读缓存、不阻塞每秒轮询（缓存 10 秒，过期后台异步刷新）。
 - 启动只用 `spawn(exe, [], {detached:true, stdio:'ignore', cwd:exe所在目录})`，不经过 shell 拼字符串。

@@ -199,6 +199,8 @@
   #page-title{margin:0; font-size:21px; font-weight:600; line-height:1.3; letter-spacing:.3px; width:fit-content}
   #page-title:focus{outline:none}
   #page-desc{margin:2px 0 0; font-size:13px; line-height:1.4; color:var(--dim)}
+  /* 设置页标题不带说明句：desc 为空时整行收起，不留 2px 空隙 */
+  #page-desc:empty{display:none}
 
   main{padding:20px 24px 24px; display:flex; flex-direction:column; gap:16px; flex:1; min-height:0; overflow:auto}
   .page{display:flex; flex-direction:column; gap:16px}
@@ -206,6 +208,29 @@
   .page[hidden]{display:none !important}
   /* 日志页：卡片吃满 main 的剩余高度，滚动条落在 pre 里，不带动整页 */
   #page-log{flex:1; min-height:0}
+
+  /* 设置页：顶部胶囊索引 + 三张同级卡片（弹幕显示 / 过滤 / 直播页整理）。
+     每张卡片只有外层 section.card 一条外框，内部不套框；行 = 左标签固定 88px + 右控件。 */
+  .set-index{display:flex; flex-wrap:wrap; gap:8px}
+  .set-idx{
+    display:inline-flex; align-items:center; justify-content:center;
+    height:28px; padding:6px 14px; border-radius:999px; font-size:12px; font-weight:500;
+    background:var(--panel); border:1px solid var(--line); color:var(--text); cursor:pointer;
+    transition:border-color .15s, background .15s;
+  }
+  .set-idx:hover:not(:disabled){border-color:var(--line-control); background:var(--surface-hover)}
+  .set-card{scroll-margin-top:12px}
+  .set-card .sec-h{margin-bottom:14px}
+  .set-h{display:inline-flex; align-items:center; gap:8px}
+  .set-h:focus{outline:none}
+  .set-card .row>.k{display:inline-flex; align-items:center; gap:6px; width:88px; flex:none}
+  /* 徽标：重启（warn）/ 仅短剧、仅抖音（默认），只做文字胶囊、不描边 */
+  .tag{
+    display:inline-flex; align-items:center; height:18px; padding:0 7px; border-radius:999px;
+    font-size:11px; font-weight:500; line-height:1; white-space:nowrap;
+    background:var(--panel-2); color:var(--dim);
+  }
+  .tag.warn{background:color-mix(in srgb, var(--warn) 16%, transparent); color:var(--warn)}
 
   .quick-actions{display:flex; gap:10px; flex-wrap:wrap}
   button{
@@ -454,6 +479,8 @@
     .metrics{grid-template-columns:1fr}
     .grid{grid-template-columns:1fr}
     .row>.k{width:100%}
+    .set-card .row>.k{width:100%}
+    .set-h{flex-wrap:wrap}
     input[type=range]{max-width:none}
     .num{width:auto; min-width:36px}
     section.card{padding:16px}
@@ -503,9 +530,7 @@
       </div>
       <div class="nav-group">
         <div class="nav-title" id="nav-set-k">设置</div>
-        <button type="button" class="nav-item" data-page="display">弹幕显示</button>
-        <button type="button" class="nav-item" data-page="filter">过滤</button>
-        <button type="button" class="nav-item only-dy" data-page="live">直播页整理</button>
+        <button type="button" class="nav-item" data-page="settings">设置</button>
       </div>
     </nav>
 
@@ -658,8 +683,15 @@
   </section>
       </section>
 
-      <section class="page" data-page="display" id="page-display" aria-labelledby="page-title" hidden>
-  <section class="card" id="sec-display">
+      <section class="page" data-page="settings" id="page-settings" aria-labelledby="page-title" hidden>
+  <nav class="set-index" aria-label="设置分区">
+    <button type="button" class="set-idx" data-jump="set-display">1 弹幕显示</button>
+    <button type="button" class="set-idx" data-jump="set-filter">2 过滤</button>
+    <button type="button" class="set-idx only-dy" data-jump="set-live">3 直播页整理</button>
+  </nav>
+
+  <section class="card set-card" id="set-display" aria-labelledby="h-display">
+    <h2 class="sec-h set-h" id="h-display">弹幕显示</h2>
     <div class="tune">
       <div class="row">
         <span class="k" id="region-k">弹幕区域</span>
@@ -668,22 +700,6 @@
           <button class="chip" data-region="half" aria-pressed="false">半屏</button>
           <button class="chip" data-region="quarter" aria-pressed="false">四分之一屏</button>
         </div>
-        <span class="tip">半屏取上 1/2，四分之一屏取上 1/4，都贴屏幕顶部</span>
-      </div>
-      <div class="row">
-        <label class="k" for="fs">字号</label>
-        <input type="range" id="fs" min="18" max="60" step="1" value="30" aria-label="字号">
-        <span class="num" id="fs-val" aria-hidden="true">30</span>
-      </div>
-      <div class="row">
-        <label class="k" for="sp">流速</label>
-        <input type="range" id="sp" min="60" max="600" step="10" value="180" aria-label="流速（每秒横移像素）">
-        <span class="num" id="sp-val" aria-hidden="true">180</span>
-      </div>
-      <div class="row">
-        <label class="k" for="op">透明度</label>
-        <input type="range" id="op" min="20" max="100" step="5" value="95" aria-label="透明度">
-        <span class="num" id="op-val" aria-hidden="true">95%</span>
       </div>
       <div class="row">
         <span class="k" id="qp-k">满屏时</span>
@@ -691,31 +707,42 @@
           <button class="chip" data-policy="queue" aria-pressed="false">排队</button>
           <button class="chip" data-policy="drop" aria-pressed="false">丢弃</button>
         </div>
-        <span class="tip">轨道都占满时：排队 = 等有空位再上屏；丢弃 = 直接扔掉不积压</span>
       </div>
       <div class="row">
-        <span class="k" id="adapter-k">显卡</span>
+        <label class="k" for="op">透明度</label>
+        <input type="range" id="op" min="20" max="100" step="5" value="95" aria-label="透明度">
+        <span class="num" id="op-val" aria-hidden="true">95%</span>
+      </div>
+      <div class="row">
+        <label class="k" for="fs">字号<span class="tag warn">重启</span></label>
+        <input type="range" id="fs" min="18" max="60" step="1" value="30" aria-label="字号">
+        <span class="num" id="fs-val" aria-hidden="true">30</span>
+      </div>
+      <div class="row">
+        <label class="k" for="sp">流速<span class="tag warn">重启</span></label>
+        <input type="range" id="sp" min="60" max="600" step="10" value="180" aria-label="流速（每秒横移像素）">
+        <span class="num" id="sp-val" aria-hidden="true">180</span>
+      </div>
+      <div class="row">
+        <span class="k"><span id="adapter-k">显卡</span><span class="tag warn">重启</span></span>
         <div class="chips" id="adapters" role="group" aria-labelledby="adapter-k">
           <button class="chip" data-adapter="auto" aria-pressed="false">自动</button>
           <button class="chip" data-adapter="discrete" aria-pressed="false">独显</button>
           <button class="chip" data-adapter="integrated" aria-pressed="false">核显</button>
         </div>
-        <span class="tip">自动 = 系统默认；独显/核显显式选卡，失败自动回退自动，再失败回退 WARP，仍失败则弹幕窗退出</span>
       </div>
-    </div>
-    <p class="card-tips"><span>字号、流速、显卡改了会重启弹幕窗；透明度、满屏策略立刻生效，不用重启。</span></p>
-    <div class="row" style="margin-top:12px">
-      <label class="k" for="ls-path">小黄鸭目录</label>
-      <input type="text" id="ls-path" maxlength="300" placeholder="自动检测；也可填安装目录，如 D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling" aria-label="小黄鸭安装目录（也可填 LosslessScaling.exe 完整路径）">
-      <button id="ls-save" class="chip" title="保存手动路径；留空保存 = 切回自动检测">保存</button>
-      <button id="ls-detect" class="chip" title="立即重新探测小黄鸭位置和运行状态">重新检测</button>
+      <div class="row">
+        <label class="k" for="ls-path">小黄鸭目录</label>
+        <input type="text" id="ls-path" maxlength="300" placeholder="自动检测；也可填安装目录，如 D:\迅雷下载\小黄鸭补帧 LSFG4.0\Lossless Scaling" aria-label="小黄鸭安装目录（也可填 LosslessScaling.exe 完整路径）">
+        <button id="ls-save" class="chip" title="保存手动路径；留空保存 = 切回自动检测">保存</button>
+        <button id="ls-detect" class="chip" title="立即重新探测小黄鸭位置和运行状态">重新检测</button>
+      </div>
     </div>
     <p class="tip" id="ls-status" role="status" style="margin:8px 0 0">正在检测小黄鸭…</p>
   </section>
-      </section>
 
-      <section class="page" data-page="filter" id="page-filter" aria-labelledby="page-title" hidden>
-  <section class="card" id="sec-filter">
+  <section class="card set-card" id="set-filter" aria-labelledby="h-filter">
+    <h2 class="sec-h set-h" id="h-filter">过滤</h2>
     <div class="tune">
       <div class="row">
         <label class="k" for="cd">上屏冷却</label>
@@ -725,11 +752,10 @@
           <button class="chip" data-scope="user" aria-pressed="false">同一个人</button>
           <button class="chip" data-scope="all" aria-pressed="false">所有人</button>
         </div>
-        <span class="tip" id="cd-tip">同一句话这么多秒内不再上屏；0 = 只挡抖音重发</span>
       </div>
       <div class="row dz-only">
         <label class="chk"><input type="checkbox" id="dz-dedup"> 去重（0.7秒同人同句）</label>
-        <span class="tip">短剧弹幕是点播历史，默认不去重免得误杀同句刷屏</span>
+        <span class="tag">仅短剧</span>
       </div>
     </div>
     <div class="row" style="margin-top:14px">
@@ -739,14 +765,12 @@
     </div>
     <div class="kwlist" id="kwlist"></div>
   </section>
-      </section>
 
-      <section class="page only-dy" data-page="live" id="page-live" aria-labelledby="page-title" hidden>
-  <section class="card only-dy" id="sec-live">
+  <section class="card set-card only-dy" id="set-live" aria-labelledby="h-live">
+    <h2 class="sec-h set-h" id="h-live">直播页整理 <span class="tag">仅抖音</span></h2>
     <div class="tune">
       <div class="row">
         <label class="chk"><input type="checkbox" id="tidy-auto" checked> 进房自动整理</label>
-        <span class="tip">进直播间时自动关闭画面弹幕；只作用于当前直播间页面</span>
       </div>
       <div class="row">
         <span class="k" id="clean-k">画面清理</span>
@@ -758,7 +782,6 @@
         </div>
       </div>
     </div>
-    <p class="card-tips"><span>画面清理用 CSS 隐藏直播页上的送礼条 / 礼物特效 / 顶栏 / 右侧边栏（聊天区、观众榜）等元素，不影响进房自动整理；主播烧录贴片去不掉。</span></p>
   </section>
       </section>
 
@@ -1019,9 +1042,6 @@ function paint(s){
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    $('cd-tip').textContent = isDrama
-      ? '短剧：同一句话这么多秒内不再上屏；0 = 不冷却（点播弹幕默认全放）'
-      : '同一句话这么多秒内不再上屏；0 = 只挡抖音重发';
   }
 
   renderFilter(s.filter);
@@ -1155,7 +1175,7 @@ function paint(s){
   bStart.title = running ? '停止抓弹幕并关闭弹幕窗' : '开始抓弹幕并打开弹幕窗';
 
   // 小黄鸭（Lossless Scaling）：顶栏按钮只负责启动，运行中变文案并禁用；
-  // 路径自动检测结果回显在「显示」卡片底部的手动路径区
+  // 路径自动检测结果回显在设置页「弹幕显示」卡片底部的手动路径区
   const ls = s.lossless || {};
   const bLs = $('b-ls');
   if (lsBusy) {
@@ -1226,8 +1246,6 @@ function paint(s){
   }
 
   renderLog(s.log || []);
-  // 来源可能在两次轮询之间变成短剧：停在「直播页整理」时自动回总览（见页面路由段）
-  ensureVisiblePage();
 }
 
 // 日志：追加式渲染。原来每秒整段重写 textContent，用户选中的文字每秒被打断、也复制不了。
@@ -1808,29 +1826,45 @@ document.addEventListener('keydown', (e) => {
   if (!btns[ni].classList.contains('on')) btns[ni].click();
 });
 
-// 页面路由：左侧菜单切到 5 个分类页，hash 记当前页（#overview/#log/#display/#filter/#live）。
+// 页面路由：左侧菜单 3 页（总览 / 日志 / 设置），hash 记当前页（#overview/#log/#settings）。
+// 旧版独立页 hash（#display / #filter / #live）落到设置页对应卡片，地址栏统一改写为 #settings。
 // 切页只改 .page[hidden]、菜单 aria-current 和标题文案，不 reload、不重新请求数据，
 // 也不碰任何输入值/日志跟随状态；refresh() 每秒重绘不会把页面拽回去。
 const PAGES = {
   overview: { title: '总览', desc: '当前状态、快捷操作与关注直播间' },
   log:      { title: '日志', desc: '运行日志，最多保留最近 120 行' },
-  display:  { title: '弹幕显示', desc: '区域、字号、流速、透明度与渲染方式' },
-  filter:   { title: '过滤', desc: '冷却、去重与关键词屏蔽' },
-  live:     { title: '直播页整理', desc: '进房自动整理与画面清理（仅抖音直播）' },
+  settings: { title: '设置', desc: '' },
 };
 const PAGE_KEYS = Object.keys(PAGES);
-let curPage = 'overview';
+// 旧 hash → 设置页内卡片 id
+const LEGACY_HASH = { display: 'set-display', filter: 'set-filter', live: 'set-live' };
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-// hash 直接当路由用：空或无效都回落到总览
+// hash 直接当路由用：空或无效都回落到总览；旧 hash 归到 settings
 function pageFromHash(){
   const k = String(location.hash || '').replace(/^#/, '');
+  if (Object.prototype.hasOwnProperty.call(LEGACY_HASH, k)) return 'settings';
   return PAGE_KEYS.includes(k) ? k : 'overview';
+}
+// 旧 hash 要跳的卡片 id（其余 hash 返回 null）
+function jumpFromHash(){
+  const k = String(location.hash || '').replace(/^#/, '');
+  return Object.prototype.hasOwnProperty.call(LEGACY_HASH, k) ? LEGACY_HASH[k] : null;
+}
+// 滚到设置页某张卡片，并把焦点挪到卡片标题（h2 临时 tabindex=-1）；
+// 卡片不可见时（如短剧来源下的直播页整理、offsetParent 为 null）直接忽略。
+function jumpToSection(id, moveFocus){
+  const card = document.getElementById(id);
+  if (!card || card.offsetParent === null || !card.getClientRects().length) return;
+  card.scrollIntoView({ behavior: reduceMotion.matches ? 'auto' : 'smooth', block: 'start' });
+  const h = moveFocus && card.querySelector('h2');
+  if (!h) return;
+  h.setAttribute('tabindex', '-1');
+  h.focus({ preventScroll: true });
+  h.addEventListener('blur', () => h.removeAttribute('tabindex'), { once: true });
 }
 function showPage(key, opts){
   if (!PAGE_KEYS.includes(key)) key = 'overview';
-  // 短剧来源没有抖音直播页，不停留在隐藏页上
-  if (key === 'live' && document.body.classList.contains('src-drama')) key = 'overview';
-  curPage = key;
   document.querySelectorAll('.page').forEach((el) => { el.hidden = el.dataset.page !== key; });
   document.querySelectorAll('.nav-item').forEach((b) => {
     if (b.dataset.page === key) b.setAttribute('aria-current', 'page');
@@ -1839,7 +1873,7 @@ function showPage(key, opts){
   $('page-title').textContent = PAGES[key].title;
   $('page-desc').textContent = PAGES[key].desc;
   document.title = PAGES[key].title + ' · 弹幕控制中心';
-  // replaceState 只改地址栏 hash，不刷新也不产生历史记录
+  // replaceState 只改地址栏 hash，不刷新也不产生历史记录；旧 hash 在这里统一改写成 #settings
   if (location.hash !== '#' + key) {
     try { history.replaceState(null, '', '#' + key); } catch { location.hash = key; }
   }
@@ -1848,18 +1882,20 @@ function showPage(key, opts){
   if (document.scrollingElement) document.scrollingElement.scrollTop = 0;  // <900px 时整页滚动
   // 只有切页动作才把焦点放到标题，读屏能读到新页面名；每秒刷新不动焦点
   if (opts && opts.focus) $('page-title').focus({ preventScroll: true });
-}
-// 短剧 guard：停在「直播页整理」时自动回总览；切页和 paint() 切换来源后都会调用
-function ensureVisiblePage(){
-  if (curPage === 'live' && document.body.classList.contains('src-drama')) showPage('overview');
+  // 旧 hash 兼容：落到设置页后再滚到对应卡片（#settings 本身只到设置页顶部）
+  if (opts && opts.jump) jumpToSection(opts.jump, !!opts.focus);
 }
 document.querySelectorAll('.nav-item').forEach((b) => {
   b.addEventListener('click', () => showPage(b.dataset.page, { focus: true }));
 });
-window.addEventListener('hashchange', () => showPage(pageFromHash(), { focus: true }));
+// 设置页顶部索引：滚到对应卡片并把焦点移到卡片标题（不改 hash）
+document.querySelectorAll('.set-idx').forEach((b) => {
+  b.addEventListener('click', () => jumpToSection(b.dataset.jump, true));
+});
+window.addEventListener('hashchange', () => showPage(pageFromHash(), { focus: true, jump: jumpFromHash() }));
 // 总览「查看日志」按钮走同一个 showPage
 $('b-goto-log').onclick = () => showPage('log', { focus: true });
-showPage(pageFromHash(), { focus: false });
+showPage(pageFromHash(), { focus: false, jump: jumpFromHash() });
 // 地址本来就带 #log 时（刷新停在日志页），浏览器会把 <pre id="log"> 当锚点滚过去并聚焦；
 // 这一步发生在 load 之后，所以 load 后短时间盯一下：看到焦点落到日志框就收回页面标题，
 // 顺带把锚点造成的滚动归零；之后用户自己点进日志框不受影响。
