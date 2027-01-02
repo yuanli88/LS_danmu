@@ -1976,3 +1976,18 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - 无头打开页面：日志出现「直播间状态检测：收藏 2 个，直播中 1 个」，确认首屏加载自动触发；结果到达前截图无徽标，缓存结果下截图两行分别为「直播中」「未开播」。
 - 失败样本：不存在的房间号返回 200 但解析不到 `roomInfo`，判 `null`（检测失败）。
 - 回归：`node tools/check-syntax.js` 26 个 JS 文件通过；`node --test tools/test/unit.test.js` 23/23 通过。
+
+---
+
+## 六十六、小黄鸭补帧掉帧 O5：渲染线程降优先级 + 去掉 `timeBeginPeriod(1)`（2027-01-02）
+
+需求（施工单 `docs/TODO-fps-drop.md` 序号 O5）：降低弹幕窗渲染线程对小黄鸭（Lossless Scaling）的 CPU 抢占。
+
+- `app/GpuOverlay.cs`：
+  - 渲染线程优先级 `ThreadPriority.AboveNormal` → `BelowNormal`（默认）；新增 `ResolveRenderPriority()`，环境变量 `DANMAKU_GPU_PRIORITY=normal|above|below` 可 A/B 对照（默认 below）；`GPU init complete` 日志追加 `prio=BelowNormal`。
+  - 删除 `timeBeginPeriod(1)` / `timeEndPeriod(1)` 全部调用及 `winmm.dll` 两条 P/Invoke；`Pace()` 注释说明无 1ms 定时精度后回退路径 Sleep 会按默认 ~15.6ms 粒度走（仅空闲轮询）。
+- 构建：`dotnet build app/Overlay/Overlay.csproj -c Release` 0 警告 0 错误；`bin/danmaku-overlay.exe` 已换新（61440 字节）。替换时用户正在跑采集：旧 exe 改名 `bin/danmaku-overlay.prev-20270102-170541.exe`（正在运行的实例仍旧代码，停一次弹幕窗即用新 exe；旧文件停后可删）。
+- 自检（隔离临时目录、`-Opacity 0.0` 不可见 Demo，不碰生产 runtime/8787）：
+  - `-Demo -DemoInterval 300 -Region quarter`：日志 `GPU init complete (... paced=present-vsync/idle-compositor-clock prio=BelowNormal ...)`；进程线程表出现 BasePriority=7（BelowNormal）线程；活跃 Demo `pacedFps≈166`、`slowFrames=0`。
+  - `DANMAKU_GPU_SELFTEST_PACE=timer` 无 `-Demo`：空闲回退节奏 ~64~65fps（原 90fps，因默认 15.6ms Sleep 粒度；仅空闲轮询，不影响出弹幕帧）。
+- 文档：`docs/TODO-fps-drop.md` O5 标记为已实施并在第 5 节回填自检结果；LS 输出 FPS 实际收益待结合 O1 实测。

@@ -505,8 +505,6 @@ public class GpuOverlay
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibrary(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)] static extern IntPtr GetProcAddress(IntPtr module, string procName);
-    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint p);
-    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
@@ -587,6 +585,7 @@ public class GpuOverlay
     static WndProcDelegate keptProc;   // keep a reference so the delegate is never collected
     volatile bool running = true;
     Thread renderThread;
+    ThreadPriority renderPriority = ThreadPriority.BelowNormal;   // O5: default lower than normal (see ResolveRenderPriority)
     volatile int exitCode = EXIT_OK;
     static bool verbose;
 
@@ -728,12 +727,26 @@ public class GpuOverlay
         return "auto";
     }
 
+    // O5: render thread priority. Default BelowNormal so Lossless Scaling and the
+    // browser get CPU first when the machine is busy; A/B switch via env
+    // DANMAKU_GPU_PRIORITY = below (default) | normal | above.
+    static ThreadPriority ResolveRenderPriority()
+    {
+        string p = (Environment.GetEnvironmentVariable("DANMAKU_GPU_PRIORITY") ?? "").Trim().ToLowerInvariant();
+        if (p == "normal") return ThreadPriority.Normal;
+        if (p == "above" || p == "abovenormal") return ThreadPriority.AboveNormal;
+        return ThreadPriority.BelowNormal;
+    }
+
     int RunCore()
     {
         verbose = Environment.GetEnvironmentVariable("DANMAKU_GPU_DEBUG") == "1";
 
         EnableDpiAwareness();   // must happen before GetSystemMetrics so sizes are physical pixels
-        timeBeginPeriod(1);     // keep Sleep(1..8) millisecond accurate for timer fallback
+        // O5: no timeBeginPeriod(1) here. It raised this process's timer resolution
+        // globally just for the idle 90fps timer fallback; the active path is paced
+        // by Present(1, 0) and idle by the compositor clock, so the fallback tolerates
+        // the default ~15.6ms Sleep granularity.
 
         winW = GetSystemMetrics(0);
         int scrH = GetSystemMetrics(1);
@@ -763,7 +776,6 @@ public class GpuOverlay
             font = new Font("Microsoft YaHei", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
         } catch (Exception ex) {
             LogAlways("init", "FAIL font creation: " + ex.GetType().Name + ": " + ex.Message);
-            timeEndPeriod(1);
             return EXIT_INIT_FAILED;
         }
 
@@ -773,7 +785,6 @@ public class GpuOverlay
             LogAlways("init", "FAIL window creation: " + ex.Message);
             CleanupWindow();
             try { if (font != null) font.Dispose(); } catch { }
-            timeEndPeriod(1);
             return EXIT_INIT_FAILED;
         }
 
@@ -790,14 +801,14 @@ public class GpuOverlay
         running = true;
         renderThread = new Thread(RenderThreadProc);
         renderThread.IsBackground = true;
-        renderThread.Priority = ThreadPriority.AboveNormal;
+        renderPriority = ResolveRenderPriority();
+        renderThread.Priority = renderPriority;
         try {
             renderThread.Start();
         } catch (Exception ex) {
             LogAlways("init", "FAIL render thread start: " + ex.GetType().Name + ": " + ex.Message);
             CleanupWindow();
             try { if (font != null) font.Dispose(); } catch { }
-            timeEndPeriod(1);
             return EXIT_INIT_FAILED;
         }
 
@@ -814,7 +825,6 @@ public class GpuOverlay
 
         CleanupWindow();
         try { if (font != null) font.Dispose(); } catch { }
-        timeEndPeriod(1);
 
         int code = exitCode;
         VLog("done", string.Format(CultureInfo.InvariantCulture,
@@ -1254,7 +1264,7 @@ public class GpuOverlay
 
         ResolveClockWait();
         LogAlways("init", "GPU init complete (driver=" + driverUsed + " adapter=" + adapterName + " mode=" + EffectiveAdapterMode() + " requested=" + adapterMode +
-            " paced=" + PacingMode() + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
+            " paced=" + PacingMode() + " prio=" + renderPriority + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
         return true;
     }
 
@@ -1388,8 +1398,10 @@ public class GpuOverlay
     }
 
     // Idle pacing: wait for the next compositor clock tick; any persistent
-    // failure (or a missing export) falls back to a 90fps timer wait like
+    // failure (or a missing export) falls back to a ~90fps timer wait like
     // DibOverlay. Active frames never come here: Present(1, 0) paces them.
+    // O5: without timeBeginPeriod(1) the fallback Sleep() may round up to the
+    // default ~15.6ms tick (~64Hz idle). Idle only polls feed/config, harmless.
     void Pace(Stopwatch sw, double frameStartMs)
     {
         if (clockModeOk && clockWait != null) {
