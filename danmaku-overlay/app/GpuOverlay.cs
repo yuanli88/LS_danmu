@@ -39,17 +39,23 @@
 //     Present(0, 0) on 2 buffers plus a separate compositor-clock wait blocked
 //     inside Present for 12-57ms (present-queue back-pressure), stretching
 //     frame gaps to 12/18/24ms and making Move(dt) jump.
-//   - O11 (CHANGELOG 69): optional half-rate present via env
-//     DANMAKU_GPU_PRESENT=half (default full = unchanged, one Present per
-//     vblank). In half mode, after an active frame was presented and counted,
-//     the render thread waits for the compositor clock (pure wait, no
-//     Present(0,0)): once in full mode Present(1,0) itself blocks until the
+//   - O11 (CHANGELOG 69/70): optional reduced present cadence via env
+//     DANMAKU_GPU_PRESENT = full (default, 1/1, unchanged) | half (1/2,
+//     legacy alias) | m/n with integers 1 <= m < n <= 16 (e.g. 3/5 =
+//     ~99fps at 165Hz); invalid values fall back to full. If presentDen >
+//     presentNum, after an active frame was presented and counted, the
+//     render thread waits for the compositor clock (pure wait, no
+//     Present(0,0)): in full mode Present(1,0) itself blocks until the
 //     vblank, but once the thread waits, Present returns immediately after
 //     queueing and the first tick is the vblank that displays the frame just
-//     submitted - so two ticks are needed (display tick + one skipped vblank)
-//     to submit one frame every 2 vblanks (~30fps at 60Hz, ~82fps at 165Hz).
-//     The counters (pacedFrames/pacedTotal/fps) and the slow-frame threshold
-//     (50ms instead of 34ms) follow that cadence. Idle pacing is unchanged.
+//     submitted - so 1 + skips ticks are needed (display tick + skipped
+//     vblanks). Skips are spread evenly with a Bresenham-style accumulator
+//     (every presentNum frames skip presentDen - presentNum vblanks total):
+//     half = 1 skip every frame (2 ticks); 3/5 = skips 0,1,1,0,1,1... (5 ticks
+//     per 3 frames); 1/4 = 3 skips every frame. The counters
+//     (pacedFrames/pacedTotal/fps) count one per submitted frame and the
+//     slow-frame threshold is max(34ms, 25ms * den / num) (full 34, half 50,
+//     3/5 41.67). Idle pacing is unchanged.
 //   - Idle: when no bubble is on screen and the previous frame was already
 //     cleared, the loop neither redraws nor Presents. When the screen goes from
 //     non-empty to empty one clear+Present+Commit is issued. While idle the
@@ -605,7 +611,9 @@ public class GpuOverlay
     volatile bool running = true;
     Thread renderThread;
     ThreadPriority renderPriority = ThreadPriority.BelowNormal;   // O5: default lower than normal (see ResolveRenderPriority)
-    bool presentHalfRate;                                          // O11: true when DANMAKU_GPU_PRESENT=half (default full)
+    int presentNum = 1, presentDen = 1;                            // O11: present cadence presentNum/presentDen of refresh (full 1/1, half 1/2, m/n)
+    string presentMode = "full";                                   // O11: normalized mode string "full" | "half" | "m/n" (logs only)
+    int presentSkipAccum;                                          // O11: Bresenham accumulator for skipped vblanks (render thread only)
     volatile int exitCode = EXIT_OK;
     static bool verbose;
 
@@ -798,13 +806,28 @@ public class GpuOverlay
         return ThreadPriority.BelowNormal;
     }
 
-    // O11: frame present cadence. Default full (one Present(1,0) per vblank,
-    // unchanged); DANMAKU_GPU_PRESENT=half submits one frame every 2 vblanks.
-    // Any other value / unset -> full. Delete the variable to revert.
-    static bool ResolvePresentMode()
+    // O11: frame present cadence presentNum/presentDen of the display refresh.
+    // DANMAKU_GPU_PRESENT: "" / "full" -> 1/1 (full rate, default, unchanged);
+    // "half" -> 1/2 (legacy alias, same as O11); "m/n" -> m/n with integers
+    // 1 <= m < n <= 16 (trimmed, lowercase; e.g. "3/5"); anything else or a
+    // parse failure -> 1/1 (full), never fails. Delete the variable to revert.
+    static void ResolvePresentMode(out int num, out int den, out string mode)
     {
+        num = 1; den = 1; mode = "full";
         string p = (Environment.GetEnvironmentVariable("DANMAKU_GPU_PRESENT") ?? "").Trim().ToLowerInvariant();
-        return p == "half";
+        if (p.Length == 0 || p == "full") return;
+        if (p == "half") { num = 1; den = 2; mode = "half"; return; }
+        int slash = p.IndexOf('/');
+        if (slash <= 0 || slash != p.LastIndexOf('/')) return;
+        string a = p.Substring(0, slash).Trim();
+        string b = p.Substring(slash + 1).Trim();
+        if (a.Length == 0 || b.Length == 0) return;
+        int n1, n2;
+        if (!int.TryParse(a, NumberStyles.None, CultureInfo.InvariantCulture, out n1)) return;
+        if (!int.TryParse(b, NumberStyles.None, CultureInfo.InvariantCulture, out n2)) return;
+        if (n1 < 1 || n1 >= n2 || n2 > 16) return;
+        num = n1; den = n2;
+        mode = n1.ToString(CultureInfo.InvariantCulture) + "/" + n2.ToString(CultureInfo.InvariantCulture);
     }
 
     int RunCore()
@@ -872,8 +895,8 @@ public class GpuOverlay
         renderThread.IsBackground = true;
         renderPriority = ResolveRenderPriority();
         renderThread.Priority = renderPriority;
-        presentHalfRate = ResolvePresentMode();
-        VLog("init", "present=" + (presentHalfRate ? "half" : "full"));
+        ResolvePresentMode(out presentNum, out presentDen, out presentMode);
+        VLog("init", "present=" + presentMode);
         try {
             renderThread.Start();
         } catch (Exception ex) {
@@ -1337,7 +1360,7 @@ public class GpuOverlay
         ResolveClockWait();
         LogAlways("init", "GPU init complete (driver=" + driverUsed + " adapter=" + adapterName + " mode=" + EffectiveAdapterMode() + " requested=" + adapterMode +
             " paced=" + PacingMode() + " prio=" + renderPriority + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount +
-            " tiles=" + (tilesAsync ? "async+lru" : "sync") + " present=" + (presentHalfRate ? "half" : "full") + ")");
+            " tiles=" + (tilesAsync ? "async+lru" : "sync") + " present=" + presentMode + ")");
         return true;
     }
 
@@ -1391,6 +1414,7 @@ public class GpuOverlay
         lastTickMs = 0; lastPollMs = 0; lastAdmitMs = 0; lastStatsMs = 0; lastDemoMs = 0; lastCfgMs = 0;
         statsWindowStartMs = 0; logWindowStartMs = 0; lastFramePeriodMs = 0;
         pacedFrames = 0; pacedTotal = 0; lastFrameVsyncPaced = false;
+        presentSkipAccum = 0;
         long lastLogPaced = 0;
         long framesPresented = 0;
         bool needClear = true;      // first frame (or after the last bubble left) clears and presents once
@@ -1436,9 +1460,11 @@ public class GpuOverlay
                 }
                 // else: idle with nothing to show -> no redraw, no Present, no Commit.
 
-                // O11: half-rate doubles the normal frame interval (33.3ms at
-                // 60Hz), so 34ms would misfire; allow one extra missed vblank.
-                double slowThresholdMs = presentHalfRate ? 50.0 : 34.0;
+                // O11: slow-frame threshold scales with the share of vblanks each
+                // submitted frame occupies (presentDen/presentNum). Anchored on a
+                // 60Hz frame (16.7ms) x 1.5 = 25ms per occupied vblank, floor 34ms:
+                // full -> max(34, 25) = 34; half -> max(34, 50) = 50; 3/5 -> 41.67.
+                double slowThresholdMs = Math.Max(34.0, 25.0 * presentDen / (double)presentNum);
                 if (dt > slowThresholdMs) slowFrames++;
             }
 
@@ -1449,17 +1475,23 @@ public class GpuOverlay
             if (presented && vsyncPaced) {
                 pacedFrames++; pacedTotal++;
                 lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;
-                if (presentHalfRate) {
-                    // O11: skip one vblank before the next frame is drawn/presented.
+                if (presentDen > presentNum) {
+                    // O11: skip vblanks before the next frame is drawn/presented so
+                    // one frame is submitted every presentDen/presentNum vblanks.
                     // Measured: in this mode Present(1,0) returns immediately (frame
                     // only queued) and the first compositor tick is the vblank that
-                    // displays the frame just submitted; a single tick therefore
-                    // kept the full rate. Tick 1 = display of this frame, tick 2 =
-                    // the skipped vblank. Fallback Sleep(8) per tick only when the
-                    // compositor clock is unavailable.
+                    // displays the frame just submitted; each further tick skips one
+                    // more vblank. So calls = 1 display tick + skips. Skips are spread
+                    // evenly (Bresenham): every presentNum frames skip
+                    // (presentDen - presentNum) vblanks in total, e.g. half (1/2)
+                    // skips 1 every frame, 3/5 skips 0,1,1,0,1,1..., 2/3 alternates
+                    // 0,1, 1/4 skips 3 every frame. Full (1/1) never enters here.
+                    presentSkipAccum += presentDen - presentNum;
+                    int skips = presentSkipAccum / presentNum;
+                    presentSkipAccum %= presentNum;
                     WaitNextVblank();
-                    WaitNextVblank();
-                    lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;   // full 2-vblank period
+                    for (int i = 0; i < skips; i++) WaitNextVblank();
+                    lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;   // full presentDen/presentNum-vblank period
                 }
             } else {
                 Pace(sw, frameStart);
@@ -1491,12 +1523,13 @@ public class GpuOverlay
     }
 
     // O11: pure wait for one compositor clock tick, used only between active
-    // frames in half-rate mode (DANMAKU_GPU_PRESENT=half, called twice per
-    // frame: display tick + skipped vblank). It never touches the cadence
-    // counters (pacedFrames/pacedTotal/lastFramePeriodMs are updated by the
-    // caller) nor the idle fallback state (clockModeOk/clockFailStreak/
-    // clockFailTotal stay owned by Pace). Missing export, idle fallback already
-    // active, throw or non-zero status -> plain Thread.Sleep(8).
+    // frames in reduced-rate modes (presentDen > presentNum: half, m/n). Called
+    // 1 + skips times per frame: 1 display tick + skips skipped vblanks. It
+    // never touches the cadence counters (pacedFrames/pacedTotal/
+    // lastFramePeriodMs are updated by the caller) nor the idle fallback state
+    // (clockModeOk/clockFailStreak/clockFailTotal stay owned by Pace). Missing
+    // export, idle fallback already active, throw or non-zero status -> plain
+    // Thread.Sleep(8).
     void WaitNextVblank()
     {
         if (clockModeOk && clockWait != null) {
