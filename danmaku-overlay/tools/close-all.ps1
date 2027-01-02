@@ -8,6 +8,15 @@ try {
   Start-Sleep -Milliseconds 2200
 } catch {}
 
+# 控制中心 WebView2 微型壳：按进程名结束（本机只有本项目用 control-center.exe 这个名字），排除当前进程自身
+$ccProcs = @(Get-Process -Name 'control-center' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
+foreach ($p in $ccProcs) {
+  taskkill /PID $p.Id /T /F | Out-Null
+}
+if ($ccProcs.Count -gt 0) {
+  Write-Host "已关闭控制中心窗口（$($ccProcs.Count) 个进程）"
+}
+
 function Stop-ByMarker([string]$marker, [string]$nameFilter, [string]$label) {
   $procs = @(Get-CimInstance Win32_Process -Filter $nameFilter |
     Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($marker) })

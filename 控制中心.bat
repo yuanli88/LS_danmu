@@ -64,6 +64,13 @@ pause
 exit /b 1
 
 :openui
+rem 优先用自研 WebView2 微型壳（bin\control-center.exe）；DA_UI_SHELL=0 或壳不存在时走下面的旧浏览器逻辑
+if "%DA_UI_SHELL%"=="0" goto ui_legacy
+if not exist "bin\control-center.exe" goto ui_legacy
+start "" "bin\control-center.exe"
+exit /b 0
+
+:ui_legacy
 rem 面板小窗浏览器：优先级 DA_UI_BROWSER（显式环境变量）> runtime\browser-config.json 的 uiExe / uiType > auto
 rem 只改「用哪个浏览器开面板」，不动抓弹幕浏览器的配置；auto = Edge 优先，没有 Edge 用 Chrome，再不行用默认浏览器
 rem 只打开控制面板，不自动拉起抓弹幕浏览器（要用时在面板里点「打开抖音」）

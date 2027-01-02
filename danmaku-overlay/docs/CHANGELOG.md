@@ -1911,3 +1911,47 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - **文案**：`app/ui/api.js` 即时生效提示、`app/core/overlay.js` 启动日志、`README.md` 配置说明里的「透明度」统一改「不透明度」；README 补字号/流速三档数值。
 - **`tools/test/unit.test.js`**：更新 `clampSpeed` 用例并新增 `clampFontSize`、三档归一（含旧值 30/60/150、非档位 18/25/150、非法值）、`FONT_TIERS`/`SPEED_TIERS` 数值断言。
 - **验证**：`node tools/check-syntax.js` 25 文件通过；`npm test` 22/22；`app/control.html` 两段内联脚本 `new Function` 通过、`#font-size`/`#speed`/`#fs-k`/`#sp-k` 各 1 个、`data-fs`/`data-speed` 各 3 个；隔离实例 `--ui-port 8899 --runtime runtime/test-tier` 实测 `/api/state` 默认 `fontSize:20, speed:130`、`fontTiers` 小16/中20/大26、`speedTiers` 慢90/快130/特快180，`POST /api/overlay/config`：16→16、180→180、25→26、150→130、非法值「没有变化」保留旧值；测试实例已 `/api/shutdown-all` 并删除 `runtime/test-tier`。
+
+## 六十五、控制中心改用自研 WebView2 微型壳（`bin/control-center.exe`），不再背 `ui-profile`（2027-01-02）
+
+需求（施工单 `docs/TODO-control-center-webview.md`）：控制中心小窗从 Edge/Chrome 的 `--app` 窗口（独立 `ui-profile` 清一次仍约 550M，几乎全是 Edge 自动下载的组件缓存与遥测）换成自研的 WebView2 微型壳（net48 WinForms），把控制中心相关的磁盘占用压到 ≤5.5M（≥100 倍），`app/control.html` 的 CSS/JS 与 `/api/*` 一律不改。
+
+- **新增工程 `app/ControlCenter/`**：`ControlCenter.csproj`（net48 / WinExe / x64，`Microsoft.Web.WebView2` **1.0.4402.50**，`Microsoft.NETFramework.ReferenceAssemblies` 1.0.3，`ApplicationIcon` 用 `app/assets/icon.ico`，`ApplicationManifest` 用 `app.manifest`）、`Program.cs`（参数解析 + `Local\DanmakuControlCenter` 单实例互斥 + 未捕获异常写 `%TEMP%\control-center-error.log`）、`MainForm.cs`（全部壳逻辑）、`app.manifest`（`asInvoker`、`dpiAware=true/pm` + `dpiAwareness=PerMonitorV2`）、`.gitignore`（`bin/`、`obj/`）。
+- **新增 `tools/build-control-center.ps1`**：沿用 `build-overlay.ps1` 的 dotnet 探测顺序（PATH → `%USERPROFILE%\.dotnet` → `DOTNET_ROOT` → Program Files），`dotnet build -c Release` 后把 `control-center.exe` 与运行所需 DLL（`Microsoft.Web.WebView2.Core.dll`、`Microsoft.Web.WebView2.WinForms.dll`、`WebView2Loader.dll`，排除未用到的 `*.Wpf.dll`）复制到 `bin\`，打印各文件体积与合计。**`bin\` 新增 4 个文件合计 1,049,160 字节（1.00 MB）**；首次 restore 从 `api.nuget.org` 拉包成功（NuGet 缓存里原本没有 WebView2 包）。
+- **壳的行为**：
+  - 命令行：`--url`（默认 `http://127.0.0.1:8787/`）、`--udf`（默认 `%TEMP%\danmaku-control-center`）、`--prefs`（默认 `<项目根>\runtime\control-center-prefs.json`）、`--selftest --result <json> [--seconds n]`；另有验收用扩展 `--selftest-reload`、`--selftest-eval <js>`。`--name value` 与 `--name=value` 都接受。
+  - 单实例：先抢 Mutex 再动 UDF（避免第二个实例把第一个正在用的 UDF 清掉），已有实例直接退出 0。
+  - UDF：启动前清空（清不掉改用 `-<pid>` 后缀新目录）；正常关窗流程末尾删 UDF，删后短延时复查、被 crashpad 延迟写回就再删（实测 crashpad 子进程会在目录删掉后补写 `.dmp`）。
+  - 浏览器参数：`--disable-component-update --disable-background-networking --disk-cache-size=1 --disable-gpu-shader-disk-cache`；WebView2 设置关 DevTools / 状态栏 / 缩放控制，保留右键菜单、`Ctrl+C`、F5。
+  - 事件：`NewWindowRequested` 交给系统默认浏览器；`PermissionRequested` 仅 `127.0.0.1` / `localhost` 放行剪贴板读（本 SDK 枚举里没有 `ClipboardWrite`，写剪贴板默认放行），其余一律 Deny；`DocumentTitleChanged` 同步窗口标题（默认「弹幕控制中心」）；`NavigationCompleted` 失败重试 3 次×800ms，仍失败用 `NavigateToString` 显示反色本地提示页并每 1.5 秒重试导航，页面首次成功加载后才开始轮询。
+  - 外观：关窗时 `ExecuteScriptAsync` 读回 `dyget-theme/shade/accent`，与窗口几何（`RestoreBounds` + 是否最大化）一起原子写 prefs（`.tmp` + `File.Replace`，回退 Delete+Move）；启动时 `AddScriptToExecuteOnDocumentCreatedAsync` 在页面脚本前注入三键（缺省 `dark/black/cyan`）。不迁移旧 `ui-profile` 里的 localStorage。
+  - 窗口：默认 1180×840、最小 900×620、居中；恢复几何需与任一屏幕工作区有 ≥120×60 交集，否则回到居中默认；最大化状态记住且保留还原尺寸；标题栏用 DWM `DWMWA_USE_IMMERSIVE_DARK_MODE` 跟随面板主题（attr 20，失败回退 19）。
+  - 关窗（X / Alt+F4）：`FormClosing` 先取消 → 停轮询与恢复定时器 → 读回外观 → 调页面 `typeof requestFullShutdown==='function' ? requestFullShutdown() : sendBeacon('/api/shutdown-all')` → 等 250ms → Dispose WebView2 → 写 prefs → 删 UDF → 再 `Close()` 退出。
+  - 控制端消失：页面首次加载成功后每 0.9 秒发起一次 `GET /api/state`（`HttpClient` 超时 800ms、禁代理、允许上一拍未回就发下一拍），`Interlocked` 记连续失败，≥3 次 `Close()`；成功即清零。施工单写的是 1.5 秒 / 2 秒超时，实测本机连已关闭的回环端口约 2 秒才返回「积极拒绝」，串行等会拖到约 10 秒才关窗，故改为固定 0.9 秒节拍 + 800ms 超时 + 允许重叠，实测 4.0～4.5 秒退出（连续 3 次失败）。
+  - WebView2 Runtime 缺失（`WebView2RuntimeNotFoundException`）：用系统默认浏览器打开 `--url`，退出 0。
+- **`--no-sandbox` 降级重试（实现取舍）**：本机受限沙箱里 WebView2 的浏览器子进程一启动就崩（日志里 `GpuProcessExited/UtilityProcessExited/RenderProcessExited` 三连，`EnsureCoreWebView2Async` 却成功、之后无任何导航事件），只有加 `--no-sandbox` 才能跑。为避免正常桌面也被迫关沙箱：第 0 次用标准参数，ProcessFailed 时打断初始化等待并换一个全新 WebView2 控件以「标准参数 + `--no-sandbox`」重试一次。本机所有实测都是 `initAttempt=1`（走降级）；正常桌面第 0 次成功路径**未能在本环境实测**。
+- **`控制中心.bat`（保持 GBK + CRLF）**：`:openui` 改为「`DA_UI_SHELL=0` 或 `bin\control-center.exe` 不存在 → 跳 `:ui_legacy`；否则 `start "" "bin\control-center.exe"` 后 `exit /b 0`」，原 `:ui_probe` 及整段 Edge/Chrome/默认浏览器逻辑原样保留在 `:ui_legacy` 下；其余（找 node、等 8787、错误提示、`DA_UI_BROWSER`）未动。
+- **`tools/close-all.ps1`**：在调用 `/api/shutdown-all` 之后、检查 8787 之前补一段按进程名结束 `control-center`（排除 `$PID`，`taskkill /PID ... /T /F`，输出「已关闭控制中心窗口（n 个进程）」）。
+- **文档**：`README.md` 更新主题偏好存储位置（`runtime\control-center-prefs.json`，回退路径才是 `ui-profile`）、目录结构、关注直播间 `ui-profile` 段落、换图标段落，新增「控制中心微型壳（WebView2）」一节与环境敏感点条目；`docs/TODO-control-center-webview.md` 第 9 节填写实施记录。旧 `ui-profile` 先不删（回退路径还在用，等用户确认后手删）。
+
+**实测（隔离端口 18787、临时 runtime / UDF / prefs；不碰生产 runtime、8787、`ui-profile`）**：
+
+- 构建：`ControlCenter -> app\ControlCenter\bin\Release\net48\control-center.exe`，0 警告 0 错误；bin 四文件 111,104 + 703,840 + 38,792 + 195,424 = 1,049,160 字节。
+- 占用（全新一轮：起隔离 node → 起壳 → 页面加载完等 5 秒 → `CloseMainWindow` 正常关窗）：标题出现 `loadMs=2564ms`；UDF 峰值约 2.0～2.6 秒时，多轮采样到 2,766,746 字节（2.64MB）～ 8,147,671 字节（7.77MB，140 个文件）；关窗后 `UDF 存在=False`；`prefs=126 字节`；`ui-profile` 测试前后不变（1,976 文件 / 797,980,630 字节，mtime 12:27:02）；**常驻合计 1,049,160 + 126 = 1,049,286 字节（1.00 MB）**，对 550M（实测基线 571,860,860 字节 = 545.3MB）为 **545.0 倍**。
+- 关窗联动：`CloseMainWindow` 后壳 1,034ms 退出（exit 0），node 2,492ms 退出，18787 于 3,217ms 释放。
+- 功能：light + blue 切换 → 关窗写 prefs → 重开 `data-theme=light / data-shade=black / data-accent=blue` 且 `lsTheme/lsShade/lsAccent` 同步恢复，`stateStatus=200`、`hasShutdownFn=true`、标题「总览 · 弹幕控制中心」；复制按钮日志 toast 出现「已复制 10 行日志」、剪贴板写入成功（`copyResult=ok`）；一键退出 `confirm` 消息「一键全部退出？弹幕窗、采集、抓弹幕浏览器和后台服务会一起关掉。」出现，确定后 toast 出现、隔离 node 日志「一键退出：所有服务已关闭」。
+- 刷新不退出：`--selftest-reload` 刷新后 `stateStatus=200`，node 日志「取消退出：控制中心继续运行」。
+- 控制端消失：`Stop-Process node` 后壳 4,361ms 自动退出（exit 0），UDF 已删、prefs 已写（此前多轮 4,046 / 4,112 / 4,371ms）。
+- 单实例：第二个实例 58ms 退出（exit 0），存活 1 个；第一个 selftest 正常完成。
+- 导航失败 / 恢复：控制端未起时 4 次导航失败（3 次重试 + 提示页）后显示本地提示页，5 秒后起 node，1.5 秒内自动导航到真实页面（`stateStatus=200`），正常关窗退出 0。
+- 几何：自定义 (120,80,1000×700) 恢复一致；越界 (-5000,-5000) 回默认居中 (370,96,1180×840)；过小 (200×150) 夹到 900×620；最大化关窗后 prefs `max:true` 且保留还原几何 (150,90,1000×700)，重开 `window.max=true`。
+- 回退路径：exe 改名 → `控制中心.bat` 走 Edge `--app`（窗口标题「总览 · 弹幕控制中心」）；`DA_UI_SHELL=0` 同样走 Edge `--app`；exe 在位 → 只起壳、无 Edge 进程。
+- 回归：`node tools/check-syntax.js` 26 个文件通过；`node --test tools/test/unit.test.js` 25/25 通过；`build-control-center.ps1`、`close-all.ps1` 语法检查通过；`close-all.ps1` 在隔离 8787 上实测输出「已关闭控制中心窗口（1 个进程） 完成。」且端口释放、壳退出。
+
+**已知问题 / 风险**：
+
+- 本机受限沙箱导致 WebView2 浏览器子进程无 `--no-sandbox` 起不来，所有 GUI 实测均走降级重试（`initAttempt=1`）；正常桌面的首次成功路径与本机没有实测证据（代码路径同一套，只是参数少一个 `--no-sandbox`），需在真实桌面双击 `控制中心.bat` 目视确认一次。
+- `--selftest*`、`--seconds`、`--result` 是施工单之外的验收扩展参数，普通启动不生效。
+- 旧 `ui-profile`（约 550MB～760MB，期间被外部 Edge 进程更新过）仍在原处，等用户确认新壳无误后自行删除；`ui-profile` 里的旧主题偏好不会迁移，首次打开是 `dark/black/cyan`。
+- 窗口几何与外观只记一份 `runtime\control-center-prefs.json`（不区分回退路径的 Edge 小窗）。
+- 标题栏 DWM 深浅跟随只做了代码实现，未在高对比度主题下逐项目视验收。

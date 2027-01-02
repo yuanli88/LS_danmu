@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    控制中心 WebView2 微型壳：替代 Edge/Chrome 的 app 小窗，免去 550M 的 ui-profile。
+    目标 net48：Win10/11 自带 .NET Framework 4.8，系统级 WebView2 Runtime 提供 Chromium 内核
+    （本机 159.0.4402.78，与 Edge 同版本），产物只有 exe + 3 个 DLL。
+    net48 编译期引用程序集由 Microsoft.NETFramework.ReferenceAssemblies 提供（仅构建期需要）。
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AssemblyName>control-center</AssemblyName>
+    <RootNamespace>DanmakuControlCenter</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <ApplicationIcon>..\assets\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="MainForm.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- net48 编译期引用程序集（本机没装 VS / 目标包时靠它构建），不进最终输出 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- WebView2 托管封装 + WebView2Loader.dll（x64 由包内 targets 按 PlatformTarget 复制到输出目录）；
+         版本 1.0.4402.50 与本机 WebView2 Runtime 159.0.4402.78 同代（旧的 1.0.2903.40 环境下浏览器进程启动即崩） -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+
+</Project>
