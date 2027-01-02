@@ -39,6 +39,17 @@
 //     Present(0, 0) on 2 buffers plus a separate compositor-clock wait blocked
 //     inside Present for 12-57ms (present-queue back-pressure), stretching
 //     frame gaps to 12/18/24ms and making Move(dt) jump.
+//   - O11 (CHANGELOG 69): optional half-rate present via env
+//     DANMAKU_GPU_PRESENT=half (default full = unchanged, one Present per
+//     vblank). In half mode, after an active frame was presented and counted,
+//     the render thread waits for the compositor clock (pure wait, no
+//     Present(0,0)): once in full mode Present(1,0) itself blocks until the
+//     vblank, but once the thread waits, Present returns immediately after
+//     queueing and the first tick is the vblank that displays the frame just
+//     submitted - so two ticks are needed (display tick + one skipped vblank)
+//     to submit one frame every 2 vblanks (~30fps at 60Hz, ~82fps at 165Hz).
+//     The counters (pacedFrames/pacedTotal/fps) and the slow-frame threshold
+//     (50ms instead of 34ms) follow that cadence. Idle pacing is unchanged.
 //   - Idle: when no bubble is on screen and the previous frame was already
 //     cleared, the loop neither redraws nor Presents. When the screen goes from
 //     non-empty to empty one clear+Present+Commit is issued. While idle the
@@ -594,6 +605,7 @@ public class GpuOverlay
     volatile bool running = true;
     Thread renderThread;
     ThreadPriority renderPriority = ThreadPriority.BelowNormal;   // O5: default lower than normal (see ResolveRenderPriority)
+    bool presentHalfRate;                                          // O11: true when DANMAKU_GPU_PRESENT=half (default full)
     volatile int exitCode = EXIT_OK;
     static bool verbose;
 
@@ -786,6 +798,15 @@ public class GpuOverlay
         return ThreadPriority.BelowNormal;
     }
 
+    // O11: frame present cadence. Default full (one Present(1,0) per vblank,
+    // unchanged); DANMAKU_GPU_PRESENT=half submits one frame every 2 vblanks.
+    // Any other value / unset -> full. Delete the variable to revert.
+    static bool ResolvePresentMode()
+    {
+        string p = (Environment.GetEnvironmentVariable("DANMAKU_GPU_PRESENT") ?? "").Trim().ToLowerInvariant();
+        return p == "half";
+    }
+
     int RunCore()
     {
         verbose = Environment.GetEnvironmentVariable("DANMAKU_GPU_DEBUG") == "1";
@@ -851,6 +872,8 @@ public class GpuOverlay
         renderThread.IsBackground = true;
         renderPriority = ResolveRenderPriority();
         renderThread.Priority = renderPriority;
+        presentHalfRate = ResolvePresentMode();
+        VLog("init", "present=" + (presentHalfRate ? "half" : "full"));
         try {
             renderThread.Start();
         } catch (Exception ex) {
@@ -1314,7 +1337,7 @@ public class GpuOverlay
         ResolveClockWait();
         LogAlways("init", "GPU init complete (driver=" + driverUsed + " adapter=" + adapterName + " mode=" + EffectiveAdapterMode() + " requested=" + adapterMode +
             " paced=" + PacingMode() + " prio=" + renderPriority + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount +
-            " tiles=" + (tilesAsync ? "async+lru" : "sync") + ")");
+            " tiles=" + (tilesAsync ? "async+lru" : "sync") + " present=" + (presentHalfRate ? "half" : "full") + ")");
         return true;
     }
 
@@ -1413,7 +1436,10 @@ public class GpuOverlay
                 }
                 // else: idle with nothing to show -> no redraw, no Present, no Commit.
 
-                if (dt > 34.0) slowFrames++;
+                // O11: half-rate doubles the normal frame interval (33.3ms at
+                // 60Hz), so 34ms would misfire; allow one extra missed vblank.
+                double slowThresholdMs = presentHalfRate ? 50.0 : 34.0;
+                if (dt > slowThresholdMs) slowFrames++;
             }
 
             // Active frames were already paced by Present(1, 0) (it blocked until
@@ -1423,6 +1449,18 @@ public class GpuOverlay
             if (presented && vsyncPaced) {
                 pacedFrames++; pacedTotal++;
                 lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;
+                if (presentHalfRate) {
+                    // O11: skip one vblank before the next frame is drawn/presented.
+                    // Measured: in this mode Present(1,0) returns immediately (frame
+                    // only queued) and the first compositor tick is the vblank that
+                    // displays the frame just submitted; a single tick therefore
+                    // kept the full rate. Tick 1 = display of this frame, tick 2 =
+                    // the skipped vblank. Fallback Sleep(8) per tick only when the
+                    // compositor clock is unavailable.
+                    WaitNextVblank();
+                    WaitNextVblank();
+                    lastFramePeriodMs = sw.Elapsed.TotalMilliseconds - frameStart;   // full 2-vblank period
+                }
             } else {
                 Pace(sw, frameStart);
             }
@@ -1450,6 +1488,24 @@ public class GpuOverlay
             "render loop end: pacedTotal={0} presentedTotal={1} elapsed={2:0.00}s avgPacedFps={3:0.0} slowFrames={4} remainingItems={5} exitCode={6} clockFailTotal={7} tileHits={8} tileMiss={9} tilePending={10} tileCache={11}",
             pacedTotal, framesPresented, elapsedMs / 1000.0, pacedTotal * 1000.0 / elapsedMs, slowFrames, items.Count, exitCode, clockFailTotal,
             tileHits, tileMiss, tilePending, tileCache.Count));
+    }
+
+    // O11: pure wait for one compositor clock tick, used only between active
+    // frames in half-rate mode (DANMAKU_GPU_PRESENT=half, called twice per
+    // frame: display tick + skipped vblank). It never touches the cadence
+    // counters (pacedFrames/pacedTotal/lastFramePeriodMs are updated by the
+    // caller) nor the idle fallback state (clockModeOk/clockFailStreak/
+    // clockFailTotal stay owned by Pace). Missing export, idle fallback already
+    // active, throw or non-zero status -> plain Thread.Sleep(8).
+    void WaitNextVblank()
+    {
+        if (clockModeOk && clockWait != null) {
+            try {
+                uint ret = clockWait(0, IntPtr.Zero, 100);   // count=0, handles=NULL, timeout 100ms
+                if (ret == 0) return;
+            } catch { }
+        }
+        Thread.Sleep(8);
     }
 
     // Idle pacing: wait for the next compositor clock tick; any persistent
