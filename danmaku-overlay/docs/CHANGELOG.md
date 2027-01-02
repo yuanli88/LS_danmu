@@ -1955,3 +1955,24 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - 旧 `ui-profile`（约 550MB～760MB，期间被外部 Edge 进程更新过）仍在原处，等用户确认新壳无误后自行删除；`ui-profile` 里的旧主题偏好不会迁移，首次打开是 `dark/black/cyan`。
 - 窗口几何与外观只记一份 `runtime\control-center-prefs.json`（不区分回退路径的 Edge 小窗）。
 - 标题栏 DWM 深浅跟随只做了代码实现，未在高对比度主题下逐项目视验收。
+
+---
+
+## 关注直播间开播状态（2027-01-02）
+
+**需求**：双击打开控制中心时，查一次「关注直播间」各房间当前是否在直播；只在打开时触发，不常驻轮询；只显示是否在播，不显示标题/在线人数等其它信息。
+
+**实现（方案 A：后端直连直播页 SSR，不依赖浏览器/登录/签名）**
+
+- 新增 `app/core/room-live.js`：`trigger()` 查收藏列表（最多 30 个），对每间 `GET https://live.douyin.com/<房间号>`，从页面内嵌 JSON 的 `roomInfo.room.status` 判定：`2`=直播中、`4`=未开播；超时 8s、并发 3 路；正在抓的房间（`state.phase === 'reading'` 且房间对上）直接算直播中、不发请求。结果 `true/false/null`，失败（超时/非 200/重定向后 URL 不含房间号/解析不到 status）记 `null`，前端单独显示「检测失败」，不并入未开播。
+- 去重：同一次运行内 60 秒 TTL（页面刷新、壳导航失败重试直接复用结果不再出网；`inflight` 期间重复触发也直接返回）；关窗即退出服务，重开进程必然重新检测。
+- `app/ui/api.js`：`/api/state` 增加 `roomsLive: { phase, at, results }`；新增 `POST /api/rooms/live/check`（异步启动检测，不阻塞回包，结果走 `/api/state`）。
+- `app/control.html`：页面首次拿到 `/api/state` 时调用一次检查（仅当来源为抖音且收藏非空；之后每秒轮询、之后新增收藏都不再触发；仅这次请求失败时下一次轮询重试）。`renderRooms` 在房间行右端显示 `直播中`（绿）/`未开播`（灰）/`检测失败`（警示色），无记录不出徽标；`roomsSig` 纳入状态位，结果到达时重建列表。
+
+**实测（隔离端口 18787、临时 runtime，不碰生产 8787）**
+
+- 5 个收藏房间：检测完成 `phase=done`，5 个均 `false`（与 curl 直连 SSR 的 `status:4` 一致）；再次 POST 返回 `{cached:true}`；跨站 Origin 的 POST 被 403 拒绝。
+- 在播 + 未播各一个：`{962565925628: true, 504448096643: false}`，约 2.3 秒完成（2 路并发）。
+- 无头打开页面：日志出现「直播间状态检测：收藏 2 个，直播中 1 个」，确认首屏加载自动触发；结果到达前截图无徽标，缓存结果下截图两行分别为「直播中」「未开播」。
+- 失败样本：不存在的房间号返回 200 但解析不到 `roomInfo`，判 `null`（检测失败）。
+- 回归：`node tools/check-syntax.js` 26 个 JS 文件通过；`node --test tools/test/unit.test.js` 23/23 通过。

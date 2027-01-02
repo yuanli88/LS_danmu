@@ -14,6 +14,7 @@ const overlay = require('../core/overlay');
 const roomTidy = require('../core/room-tidy');
 const pageClean = require('../core/page-clean');
 const rooms = require('../core/rooms');
+const roomLive = require('../core/room-live');
 const shutdown = require('../core/shutdown');
 const lossless = require('../core/lossless');
 const { now, ring, stats, funnel, runtime, state, writeState, saveCfg, saveFilter, saveDanmakuCfg, saveRoomTidyCfg, saveSourceCfg, saveDramaCfg } = require('../core/state');
@@ -121,6 +122,7 @@ async function snapshot() {
     roomTidy: roomTidy.snapshot(),
     pageClean: pageClean.snapshot(),
     rooms: rooms.snapshot(),
+    roomsLive: roomLive.snapshot(),
     // 小黄鸭：只读缓存不阻塞（首次同步探测一次，过期后台异步刷新），形如 { running, exe, source, saved }
     lossless: lossless.status(false),
     danmaku: isDrama ? {
@@ -376,6 +378,8 @@ function startUi() {
           if (r.ok) console.log(r.note);
           return json(res, 200, Object.assign(r, { rooms: rooms.snapshot() }));
         }
+        // 打开控制中心时查一次收藏直播间的开播状态；检测异步进行，结果走 /api/state 的 roomsLive
+        if (p === '/api/rooms/live/check') return json(res, 200, roomLive.trigger());
         if (p === '/api/start') {
           if (runtime.sourceCfg.source === 'drama') {
             // 短剧来源：先确认 9223 有播放页，再开始抓；真正的调度由 collector-drama.loop 做

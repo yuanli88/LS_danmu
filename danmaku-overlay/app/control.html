@@ -347,8 +347,12 @@
     background:transparent; border:0; padding:8px 10px; border-radius:6px; font-weight:600;
   }
   .room .go:hover{background:var(--surface-hover); border-color:transparent}
-  .room .go .nm{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .room .go .nm{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .room .go.cur .nm{color:var(--signal)}
+  /* 开播状态：只给结论（直播中 / 未开播 / 检测失败），放在房间按钮里靠右 */
+  .room .live{flex:none; font-size:12px; font-weight:400; color:var(--dim); white-space:nowrap}
+  .room .live.on{color:var(--ok)}
+  .room .live.fail{color:var(--warn)}
 
   section.card{background:var(--panel); border:1px solid var(--line); border-radius:var(--r-card); padding:20px 22px;
     box-shadow:var(--shadow-card)}
@@ -1032,7 +1036,7 @@ function paint(s){
   }
 
   renderFilter(s.filter);
-  renderRooms(s.rooms);
+  renderRooms(s.rooms, s.roomsLive);
 
   // 当前来源条：一行说清「现在在哪、在读什么」，长文本靠 title 补全
   const nowDot = $('now-dot');
@@ -1414,16 +1418,19 @@ $('log-copy').onclick = async () => {
 // 关注直播间：快速链接不是 <a>，点击走后端在抓弹幕浏览器里原地切房。
 // 列表结构变化才重建，避免每秒刷新把 hover / 焦点冲掉
 let roomsSig = '';
-function renderRooms(rm){
+function renderRooms(rm, live){
   if (!rm) return;
   const list = rm.rooms || [];
   const curRoom = (snap && snap.state && snap.state.room) || '';
+  // 开播状态由后端检测一次后下发：true=直播中 false=未开播 null=检测失败，没有记录就不显示
+  const lv = (live && live.results) || {};
+  const liveKey = (r) => lv[r.room] === true ? 'on' : lv[r.room] === false ? 'off' : lv[r.room] === null ? 'fail' : '';
   $('room-cur').disabled = !curRoom;
   $('room-cur').title = curRoom ? '把当前正在看的直播间加进常用' : '先点「开始抓弹幕」，读到当前直播间后才能收藏';
   $('room-sum').textContent = list.length
     ? ''
     : '还没有关注直播间：进直播间后点「收藏当前」，或粘贴链接添加';
-  const sig = curRoom + '|' + list.map((r) => r.room + ':' + (r.anchor || '')).join(',');
+  const sig = curRoom + '|' + list.map((r) => r.room + ':' + (r.anchor || '') + ':' + liveKey(r)).join(',');
   if (sig === roomsSig) return;
   roomsSig = sig;
 
@@ -1442,6 +1449,14 @@ function renderRooms(rm){
     nm.className = 'nm';
     nm.textContent = r.anchor || '未命名直播间';
     go.append(nm);
+
+    const lk = liveKey(r);
+    if (lk) {
+      const tag = document.createElement('span');
+      tag.className = 'live' + (lk === 'on' ? ' on' : lk === 'fail' ? ' fail' : '');
+      tag.textContent = lk === 'on' ? '直播中' : lk === 'fail' ? '检测失败' : '未开播';
+      go.append(tag);
+    }
 
     const del = document.createElement('button');
     del.className = 'del';
@@ -1574,11 +1589,27 @@ function setOffline(on){
   }
 }
 
+// 打开控制中心只查一次开播状态：页面首次拿到 /api/state 时判定一次（短剧 / 列表为空就不查），
+// 之后每秒轮询、新增收藏都不再触发；只有这次请求本身失败才在下一次轮询重试
+let liveAsked = false;
+function askLiveOnce(s){
+  if (liveAsked || !s) return;
+  liveAsked = true;
+  if (s.source !== 'douyin') return;
+  const list = (s.rooms && s.rooms.rooms) || [];
+  if (!list.length) return;
+  fetch('/api/rooms/live/check', { method: 'POST' })
+    .then((r) => { if (!r.ok) liveAsked = false; })
+    .catch(() => { liveAsked = false; });
+}
+
 async function refresh(){
   try{
     const r = await fetch('/api/state', { cache:'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    paint(await r.json());
+    const j = await r.json();
+    askLiveOnce(j);
+    paint(j);
     setOffline(false);
   }catch(e){
     $('dot').className = 'dot err';
