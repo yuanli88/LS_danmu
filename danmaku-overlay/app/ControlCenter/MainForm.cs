@@ -8,9 +8,10 @@
 //      标题同步；导航失败重试 3 次（800ms）后显示本地提示并每 1.5 秒持续重试；缺 Runtime 回退默认浏览器。
 //   3. 外观：启动时在页面脚本之前把 prefs 里的 theme/shade/accent 写进 localStorage（防闪）；
 //      关窗前用 ExecuteScriptAsync 读回三键，和几何一起原子写入 prefs。
-//   4. 关窗联动：FormClosing 先调页面 requestFullShutdown()（失败退化 sendBeacon），等 250ms →
-//      Dispose → 写 prefs → 删 UDF（重试 3 次、间隔 300ms）→ 关闭；后台每 1.5 秒 GET /api/state（超时 2s），
-//      连续 3 次失败自动 Close()（控制端没了壳不变成僵尸窗口）。
+//   4. 关窗联动：FormClosing 先拦下关闭、捕获窗口几何并立刻 Hide()（避免收尾期间窗口留在屏幕上
+//      只剩深色底 ≈1 秒「黑屏」），再在后台读回外观 → 调页面 requestFullShutdown()（失败退化 sendBeacon）→
+//      等 250ms → Dispose → 写 prefs → 删 UDF（重试 3 次、间隔 300ms）→ 关闭；
+//      后台每 0.9 秒 GET /api/state（超时 0.8s），连续 3 次失败自动 Close()（控制端没了壳不变成僵尸窗口）。
 //   5. --selftest：加载完后在页面上下文探测并把结果写到 --result JSON 文件，再走正常关窗流程。
 
 using System;
@@ -197,6 +198,9 @@ namespace DanmakuControlCenter
 
         volatile bool _closing;        // 已进入关窗流程
         volatile bool _finished;       // 关窗流程已收尾，可以真正 Close
+        Rectangle _closeBounds;        // 关窗开始时捕获的还原几何（Hide 之后 Bounds/WindowState 不可靠）
+        bool _closeMax;                // 关窗开始时是否最大化
+        bool _geometryCaptured;
         bool _fallback;                // 缺 Runtime，已回退默认浏览器，不走关窗联动
         bool _hintShown;               // 正在显示本地提示页
         bool _currentNavIsHint;        // 当前这次导航是本地提示页（不是控制端）
@@ -994,6 +998,23 @@ namespace DanmakuControlCenter
         }
 
         // ---------------- 关窗联动 ----------------
+        // 关窗开始时先把几何记下来：Hide() 之后再读 Bounds/WindowState 可能已经不是原值
+        void CaptureCloseGeometry()
+        {
+            try
+            {
+                _closeBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                _closeMax = WindowState == FormWindowState.Maximized;
+                _geometryCaptured = true;
+            }
+            catch
+            {
+                try { _closeBounds = Bounds; } catch { }
+                _closeMax = false;
+                _geometryCaptured = true;
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (_finished || _fallback)
@@ -1007,12 +1028,21 @@ namespace DanmakuControlCenter
             _closing = true;
             StopPolling();
             StopRecoveryTimer();
+
+            // 关窗收尾里最耗时的是 Dispose WebView2 + 删 UDF：这段时间窗口若还留在屏幕上，
+            // 页面已经没了、只剩窗体的深色底，就是「点 X 后黑屏约 1 秒才关掉」的原因。
+            // 所以记下几何后立刻 Hide()：用户点 X 的观感是窗口立刻消失；页面脚本读回、
+            // sendBeacon、Dispose、写 prefs、删 UDF 全在隐藏状态下照常跑完，最后 Close() 退出进程。
+            CaptureCloseGeometry();
+            try { Hide(); } catch { }
+            Log("窗口已隐藏，开始后台收尾");
             _ = ShutdownAsync();
         }
 
         async Task ShutdownAsync()
         {
-            Log("关窗流程开始：state=" + WindowState);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Log("关窗流程开始（窗口已隐藏）：state=" + WindowState);
             try
             {
                 // 1) 页面还活着时读回 localStorage 三键
@@ -1034,22 +1064,24 @@ namespace DanmakuControlCenter
                     catch { }
                 }
 
-                // 3) 等约 250ms，让 beacon 发出去
+                // 3) 等约 250ms，让 beacon 发出去（此时窗口已隐藏，等待不可见）
                 await Task.Delay(250);
+                Log("步骤1-3完成 ms=" + sw.ElapsedMilliseconds);
 
                 // 4) Dispose WebView2（浏览器进程随最后一个控制器释放而退出）
                 try { if (_web != null) _web.Dispose(); } catch { }
                 await Task.Delay(120);
+                Log("步骤4 Dispose 完成 ms=" + sw.ElapsedMilliseconds);
 
-                // 5) 写 prefs（外观 + 窗口几何，原子写入）
+                // 5) 写 prefs（外观 + 窗口几何，原子写入）；几何用关窗开始时（Hide 之前）捕获的值
                 try
                 {
-                    Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                    Rectangle b = _geometryCaptured ? _closeBounds : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
                     _prefs.X = b.X;
                     _prefs.Y = b.Y;
                     _prefs.W = b.Width;
                     _prefs.H = b.Height;
-                    _prefs.Max = WindowState == FormWindowState.Maximized;
+                    _prefs.Max = _geometryCaptured ? _closeMax : WindowState == FormWindowState.Maximized;
                     _prefs.HasGeometry = true;
                     _prefs.Save(_prefsPath);
                 }
@@ -1060,7 +1092,7 @@ namespace DanmakuControlCenter
 
                 // 6) 删除 UDF：删不掉重试 3 次、每次间隔 300ms；仍失败留着下次启动清
                 await DeleteUdfAsync();
-                Log("UDF 清理结束，exists=" + Directory.Exists(_udf));
+                Log("UDF 清理结束 ms=" + sw.ElapsedMilliseconds + " exists=" + Directory.Exists(_udf));
                 Log("prefs 已写入：" + _prefsPath);
             }
             catch (Exception ex)

@@ -2085,3 +2085,23 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - `app/core/room-live.js`：`trigger(force)` 支持强制刷新——`force=true` 绕过 60 秒 TTL，并先清空旧结果（避免刷新期间残留上一轮徽标）；进行中的检测仍复用；`run()` 异常兜底把 `checking` 落为 `done`，避免按钮永久禁用。
 - `app/ui/api.js`：`/api/rooms/live/check` 读取请求体，`force === true` 时传入 `roomLive.trigger(true)`；页面打开时的自动检查保持走 TTL 缓存。
 - 测试：`node tools/check-syntax.js` 26 个 JS 通过；`node --test tools/test/unit.test.js` 23/23 通过。
+
+---
+
+## 七十二、控制中心关窗「黑屏约 1 秒」修复：关窗先隐藏窗口，收尾在后台（2027-01-02）
+
+现象：点控制中心窗口右上角 X 后，面板先黑屏约 1 秒，窗口才真正关掉。
+
+原因：`MainForm.OnFormClosing` 为走完关窗联动把这次关闭拦下（`e.Cancel=true`）后，窗口仍留在屏幕上，而 `ShutdownAsync` 依次要：读回 localStorage、调页面 `requestFullShutdown()` 发 beacon、等 250ms、**Dispose WebView2**、等 120ms、写 prefs、**同步删 UDF（删后再观察 180ms，失败还要重试最多 8 次）**，全部结束才真正 `Close()`。WebView2 一旦 Dispose，子窗口就没了，窗体只剩自己的深色底（`#101012`，浅色主题是 `#F3F3F3`）——从 Dispose 到 Close 的这段时间（实测约 0.6~1.0 秒）就是用户看到的「黑屏」。
+
+修法（`app/ControlCenter/MainForm.cs`）：
+- 关窗开始时先 `CaptureCloseGeometry()` 记下 `Bounds/RestoreBounds` 与是否最大化（`Hide()` 之后 `Bounds/WindowState` 不再可靠），随即 `Hide()` 把窗口立刻藏起来（同时从任务栏/Alt+Tab 消失），再把清理放后台继续。
+- `ShutdownAsync` 里 5) 写 prefs 改用关窗开始时捕获的几何（未捕获时回退原逻辑）；其余步骤顺序不变；补了 `ms=` 时间戳日志（仅 `--selftest` 写日志时生效）。
+- 隐藏状态下 `ExecuteScriptAsync` 与 `sendBeacon` 照常工作（已实测），`Close()` 对已隐藏的窗体照常生效，进程在收尾完成后退出。
+- 文件头注释、`README.md`「关闭」条目同步更新。
+
+实测（隔离端口 18787 + 临时 runtime / udf / prefs，不碰生产 8787）：
+- 普通窗口 `--selftest`：日志 `窗口已隐藏，开始后台收尾` → `关窗流程开始（窗口已隐藏）：state=Normal` → `读回外观：{"accent":"cyan","shade":"black","theme":"dark"}` → `退出脚本返回："fn"` → `步骤1-3完成 ms=269` → `步骤4 Dispose 完成 ms=403` → `UDF 清理结束 ms=973 exists=False`：隐藏后到进程退出约 0.98 秒（原先这段时间窗口一直是黑底），prefs 写为 `{x:370,y:96,w:1180,h:840,max:false}` 与关窗前几何一致，UDF 已删，退出码 0；node 日志出现「一键退出：所有服务已关闭」，18787 释放，无 control-center 残留进程。
+- 最大化场景（prefs 预置 `max:true`、还原几何 150,90,1000×700）：日志 `state=Maximized`，写回 prefs 仍是还原几何 150,90,1000×700 且 `max:true`，UDF 已删，beacon 生效（node 退出、端口释放）。
+- 回归：`node tools/check-syntax.js` 26 个 JS 通过；`node --test tools/test/unit.test.js` 23/23 通过；`tools\build-control-center.ps1` 0 警告 0 错误，`bin\control-center.exe` 112,128 字节。
+- 说明：壳进程在窗口消失后仍会滞留约 1 秒做清理（删 UDF、写 prefs），期间立刻重开控制中心会撞单实例互斥体而静默退出，等 1 秒再点即可（修复前这段时间是黑屏窗口，同样没退出）。
