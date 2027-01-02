@@ -1991,3 +1991,16 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - `-Demo -DemoInterval 300 -Region quarter`：日志 `GPU init complete (... paced=present-vsync/idle-compositor-clock prio=BelowNormal ...)`；进程线程表出现 BasePriority=7（BelowNormal）线程；活跃 Demo `pacedFps≈166`、`slowFrames=0`。
   - `DANMAKU_GPU_SELFTEST_PACE=timer` 无 `-Demo`：空闲回退节奏 ~64~65fps（原 90fps，因默认 15.6ms Sleep 粒度；仅空闲轮询，不影响出弹幕帧）。
 - 文档：`docs/TODO-fps-drop.md` O5 标记为已实施并在第 5 节回填自检结果；LS 输出 FPS 实际收益待结合 O1 实测。
+
+---
+
+## 六十七、小黄鸭补帧掉帧 O7：去 WS_EX_LAYERED 实测不采用（2027-01-02）
+
+假设（施工单 `docs/TODO-fps-drop.md` 序号 O7）：透明度已由 DComp effect group 承担，`WS_EX_LAYERED` + `SetLayeredWindowAttributes(0,255,LWA_ALPHA)` 只是历史为跨进程点击穿透补的；去掉 `WS_EX_LAYERED`/`LWA_ALPHA`，点击穿透改靠 `WM_NCHITTEST→HTTRANSPARENT`（+ `WS_EX_TRANSPARENT`），给视频恢复 MPO/少一层 DWM 重定向的机会。
+
+- 试验改动（已回滚）`app/GpuOverlay.cs`：`CreateWindow` exStyle 去掉 `WS_EX_LAYERED` 并删 `SetLayeredWindowAttributes` 调用；删 `SetLayeredWindowAttributes` P/Invoke 与 `LWA_ALPHA`/`WS_EX_LAYERED` 常量；更新文件头与常量注释、`LogWindowChecks` 去 LAYERED 字段；DComp effect group / 逐 tile alpha / paced Present 逻辑未动。
+- 实测（隔离探针，不碰生产实例/runtime）：
+  - 穿透：`tools\gpu-probe\run-gpu-probe.ps1 -Demo -Stats -Region full -Opacity 0.0 -Seconds 8` → 日志 `exstyle=0x082000A8`（无 0x80000 LAYERED），hitprobe 读回 `layered=False transparent=True noredirection=True`；`point=960,540 / 480,270 / 1440,540` 均 `wfp=0x12B0934 isSelf=True`（即探针自己的窗）→ **`CLICK-THROUGH: FAIL`**。渲染性能无异常：`avgPacedFps=165.1 slowFrames=0 exitCode=0`，stats 15 字段齐全、renderer=gpu、无残留窗口。
+  - 视觉：`-Demo -Stats -Region half -FontSize 34 -Speed 130 -Opacity 0.55 -Seconds 7 -ShotPath %TEMP%\o7-shot.png` → 截图确认字号 34 探针弹幕清晰上屏、半透明约 55%（暗底白色文字最亮采样 lum≈152 ≈ 0.55×255+0.45×27）、无花屏/黑底/残影，与同屏生产字号 20 弹幕观感一致；`avgPacedFps=165.2 slowFrames=0 exitCode=0`（该轮 hitprobe 480,270 同样 `isSelf=True`，FAIL）。
+- 结论：跨进程点击穿透 FAIL，与第四十九节历史结论一致——非分层窗下 `WS_EX_TRANSPARENT` + `HTTRANSPARENT` 只对同线程生效（进程内 `WindowFromPoint isSelf=False` 属同线程假象），`WS_EX_LAYERED` 是跨进程穿透的必要代价，O7 的 MPO/DWM 收益无法以丢失真实鼠标穿透换取。
+- 处理：`app/GpuOverlay.cs` 已 `git checkout --` 回滚；`bin\danmaku-overlay.exe` 未重建未替换；`docs/TODO-fps-drop.md` O7 标 `[-] 不采用` 并在第 5 节回填证据。后人不必再试该方案。

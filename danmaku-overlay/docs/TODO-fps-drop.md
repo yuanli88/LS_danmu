@@ -1,6 +1,6 @@
 # 小黄鸭补帧掉帧（约 5 fps）排查与优化方案
 
-> 状态：**逐项确认中**（O5 已于 2027-01-02 实施，自检通过，LS 实测收益待测；其余待确认）
+> 状态：**逐项确认中**（O5 已于 2027-01-02 实施，自检通过，LS 实测收益待测；O7 已于 2027-01-02 实测**不采用**——去掉 `WS_EX_LAYERED` 后跨进程点击穿透回归，代码已回滚；其余待确认）
 > 创建：2027-01-02
 > 依据：对当前源码的静态阅读（行号基于当日代码快照，后续改动可能漂移）
 > 现象：点击「开始抓弹幕」并渲染弹幕后，小黄鸭（Lossless Scaling）补帧输出帧率比未开启时低约 5 fps；要求弹幕显示（内容、可读性）与补帧效果（输出帧率、顺滑度）均保持正常
@@ -50,16 +50,16 @@
 
 | 编号 | 优先级 | 动作 | 状态 | 预期收益 / 代价 |
 |---|---|---|---|---|
-| O1 | P0 | **消融对照定位**：四组各跑 3 分钟——只开 LS；加采集不开弹幕窗；只开弹幕窗 `-Demo` 不采集；全开。分清 5 fps 中采集端 vs 渲染端各占多少 | [~] 进行中（操作手册见附录 A） | 无代码改动；一次定位主因，决定后续取舍 |
+| O1 | P0 | **消融对照定位**：四组各跑 3 分钟——只开 LS；加采集不开弹幕窗；只开弹幕窗 `-Demo` 不采集；全开。分清 5 fps 中采集端 vs 渲染端各占多少 | [x] 已完成（2027-01-02）：**仅采集不掉帧，开启渲染弹幕后掉帧 → 渲染端为主** | 无代码改动；一次定位主因，决定后续取舍 |
 | O2 | P0 | **拆显卡**：双显卡机器用现有 `-Adapter` 把弹幕窗放核显，LS/视频留在独显（零代码，先试） | [ ] 待确认 | 可能直接拿回全部 5 fps；单显卡无效 |
 | O3 | P0 | **LS 改窗口捕获视频窗口**，不捕获显示器/全屏；LS 侧关闭无关特效与垂直同步排队（若原本已是窗口捕获取后一半） | [ ] 待确认 | 去掉「弹幕进光流」的光流负载与补帧伪影；配置级，零代码 |
-| O4 | P0 | **弹幕窗 `region` 从 `full` 降到 `half`/`quarter`**（先量化收益再决定是否保留） | [ ] 待确认 | 透明层面积/合成带宽大幅下降；代价：弹幕覆盖区域受限，属视觉取舍 |
+| O4 | P0 | **弹幕窗 `region` 从 `full` 降到 `half`/`quarter`**（先量化收益再决定是否保留；当前 `runtime/overlay-config.json` 已是 `half`，只剩 `quarter` 可试） | [ ] 待确认（降级：已是 half） | 透明层面积/合成带宽大幅下降；代价：弹幕覆盖区域受限，属视觉取舍 |
 | O5 | P1 | **渲染线程降优先级 + 去掉 `timeBeginPeriod(1)`**（`AboveNormal`→`Normal/BelowNormal`），让 LS 优先调度 | [x] 已实施（默认 `BelowNormal`；可用环境变量 `DANMAKU_GPU_PRIORITY=below\|normal\|above` 对照；`winmm` 两个 P/Invoke 与全部调用已删） | 低风险、小改动；预期拿回大部分 CPU 抢占部分 |
 | O6 | P1 | **空闲改为事件等待**：无弹幕时不按 60~90fps 唤醒，入队有新弹幕再唤醒 | [ ] 待确认 | 减少空闲期唤醒与功耗；改动集中在渲染循环 `Pace` |
-| O7 | P1 | **去掉 `WS_EX_LAYERED` + `LWA_ALPHA`**，保留 DComp 透明度；点击穿透改用 `WM_NCHITTEST` 返回 `HTTRANSPARENT` | [ ] 待确认 | 给视频恢复硬件叠加平面/减少一层 DWM 重定向的机会；需实测视觉与穿透无回归 |
+| O7 | P1 | **去掉 `WS_EX_LAYERED` + `LWA_ALPHA`**，保留 DComp 透明度；点击穿透改用 `WM_NCHITTEST` 返回 `HTTRANSPARENT` | [-] 不采用（实测跨进程穿透回归：非分层窗下 WS_EX_TRANSPARENT + WM_NCHITTEST→HTTRANSPARENT 只对同线程生效，与 CHANGELOG 第四十九节一致） | 给视频恢复硬件叠加平面/减少一层 DWM 重定向的机会；需实测视觉与穿透无回归 |
 | O8 | P1 | **`MakeTile` 去同步化**：① 按「文本+字号」LRU 缓存（短剧历史弹幕重复率高）② 复用同一 `Graphics` 做 `MeasureString` ③ `MakeTile`/模糊移到后台生产者线程，渲染线程只提交就绪贴图，未就绪下一帧上屏 ④（更彻底）DirectWrite 替代 GDI+ | [ ] 待确认 | 性价比最高的代码项，消除渲染线程长阻塞；代价：上屏最多晚 1 帧（~16ms），缓存内存很小 |
-| O9 | P2 | **CDP 旁听降载**：`Conn.handle` 在 `JSON.parse` 前用子串预筛（非 `webSocketFrameReceived` 直接丢）；`Network.enable` 传小缓冲参数；`readExpr` 200ms→500ms；样式注入只在 URL 变化时做；更大改动为页面内 hook WebSocket 替代全量 CDP | [ ] 待确认 | 降低浏览器与 Node CPU；代价：上屏延迟多几十~一两百 ms，hook 方案要处理 CSP/刷新 |
-| O10 | P2 | **文件 IO 合批/降频**：`appendFeed` 每 100ms 合批写；`writeState` 800ms→2s；弹幕窗 `PollFeed` 120ms→200~250ms 或改修改时间触发 | [ ] 待确认 | 减少同步写盘与 60 次/秒打开关闭引起的抖动；代价：延迟微增 |
+| O9 | P2 | **CDP 旁听降载**：`Conn.handle` 在 `JSON.parse` 前用子串预筛（非 `webSocketFrameReceived` 直接丢）；`Network.enable` 传小缓冲参数；`readExpr` 200ms→500ms；样式注入只在 URL 变化时做；更大改动为页面内 hook WebSocket 替代全量 CDP | [-] O1 后暂缓（仅采集不掉帧，非主因） | 降低浏览器与 Node CPU；代价：上屏延迟多几十~一两百 ms，hook 方案要处理 CSP/刷新 |
+| O10 | P2 | **文件 IO 合批/降频**：`appendFeed` 每 100ms 合批写；`writeState` 800ms→2s；弹幕窗 `PollFeed` 120ms→200~250ms 或改修改时间触发 | [-] O1 后暂缓（仅采集不掉帧，非主因） | 减少同步写盘与 60 次/秒打开关闭引起的抖动；代价：延迟微增 |
 | O11 | P2 | **帧提交策略**：弹幕内容按 30fps 提交（隔一个 vblank `Present(0,0)`，保留 3 缓冲避免 12~57ms 背压）；或每帧只清脏矩形/只刷弹幕带 | [ ] 待确认 | vblank/填充率占用减半；代价：高速滚动顺滑感略降，脏矩形需防残影 |
 | O12 | P3 | **架构级兜底（不推荐）**：弹幕改回视频页内 canvas/合成层（rAF）渲染，去掉第二顶层窗与跨进程文件；或 LS 独占全屏 + 弹幕走独立叠加通道 | [ ] 待确认 | 理论上限最高；破坏「采集/渲染隔离」架构、侵入目标页面、成本与风险最高，仅当 O1~O11 仍差 >2fps 时考虑 |
 
@@ -156,15 +156,34 @@
 
 | 编号 | 确认结论 | 备注/实测结果 |
 |---|---|---|
-| O1 | | |
+| O1 | 已确认（2027-01-02）：**仅采集不掉帧，开启渲染弹幕后掉帧 → 渲染端为主** | 按附录 A 的 A/B 两组对照观察；B（只采集）FPS 与基线基本一致，渲染弹幕（C/D）才下降。O9/O10 降为暂缓；优先序见第 6 节 |
 | O2 | | |
 | O3 | | |
 | O4 | | |
 | O5 | 已确认并实施（2027-01-02） | 渲染线程 `AboveNormal`→`BelowNormal`（默认；`DANMAKU_GPU_PRIORITY=normal\|above` 可 A/B 对照）；删除 `timeBeginPeriod(1)` / `timeEndPeriod(1)` 及两条 winmm P/Invoke；`init: GPU init complete` 日志新增 `prio=`。隔离目录 + `-Opacity 0.0` 不可见 Demo 自检：日志 `prio=BelowNormal`，进程线程表出现 BasePriority 7 线程；compositor-clock 空闲路径正常，活跃 Demo `pacedFps≈166`、`slowFrames=0`；`DANMAKU_GPU_SELFTEST_PACE=timer` 回退路径空闲节奏由 90fps 变为约 64~65fps（默认 ~15.6ms Sleep 粒度，仅空闲轮询，不影响出弹幕帧）。LS 输出 FPS 实际收益待结合 O1 实测。 |
 | O6 | | |
-| O7 | | |
+| O7 | 已实测，**不采用**（2027-01-02）：非分层窗下跨进程点击穿透回归，代码已回滚 | 按施工单实施试验改动（`GpuOverlay.cs`：exStyle 去掉 `WS_EX_LAYERED`、删 `SetLayeredWindowAttributes` 及其 P/Invoke/`LWA_ALPHA`/`WS_EX_LAYERED` 常量，保留 DComp effect group 透明度与 `WM_NCHITTEST→HTTRANSPARENT`，`LogWindowChecks` 同步去 LAYERED 字段）后用隔离探针实测。<br>**探针命令**：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\gpu-probe\run-gpu-probe.ps1 -Demo -Stats -Region full -Opacity 0.0 -Seconds 8`（隔离 runtime `%TEMP%\danmaku-gpu-probe-28768`，不碰生产实例/runtime）。<br>**exstyle 实测**：`[gpu] window: hwnd=0x12B0934 ... exstyle=0x082000A8`，hitprobe 读回 `exstyle=0x082000A8 layered=False transparent=True noredirection=True`（已无 0x80000 `WS_EX_LAYERED`）。<br>**hitprobe 关键行**：`found=1 ownerPid=28768 hitprobePid=31500`、`point=960,540 wfp=0x12B0934 isSelf=True`、`point=480,270 wfp=0x12B0934 isSelf=True`、`point=1440,540 wfp=0x12B0934 isSelf=True`（命中 hwnd 即探针自己的窗，非生产窗，结果可信）→ **`CLICK-THROUGH: FAIL`**。<br>**渲染/性能未回归**：`GPU init complete (... paced=present-vsync/idle-compositor-clock prio=BelowNormal opacity=effect-group)`；`avgPacedFps=165.1 slowFrames=0 exitCode=0`；`stats fields: all 15 present`、`renderer=gpu`、`leftover window: hwnd=0x0`。<br>**视觉实测**（`-Demo -Stats -Region half -FontSize 34 -Speed 130 -Opacity 0.55 -Seconds 7 -ShotPath %TEMP%\o7-shot.png`）：截图中字号 34 的探针弹幕（“主播今天状态不错”“这个赛季……”）清晰上屏、半透明约 55%（暗底白色文字最亮采样 lum≈152，与 0.55×255+0.45×27≈152 吻合）、无花屏/黑底/残影；同屏生产弹幕（字号 20，如“反向扶贫的来了”“关键是有也不说”）观感一致可读。该轮 half 区域 hitprobe 采样点 480,270 同样 `wfp=0x1B057E isSelf=True`，`CLICK-THROUGH: FAIL`；`avgPacedFps=165.2 slowFrames=0 exitCode=0`。<br>**结论**：与 CHANGELOG 第四十九节历史实测互证——非分层窗下 `WS_EX_TRANSPARENT` + `HTTRANSPARENT` 只对同线程窗口生效（进程内 `WindowFromPoint isSelf=False` 是同线程假象，跨进程 hitprobe `isSelf=True` 才是真判据），**保留 `WS_EX_LAYERED` 是跨进程点击穿透的必要代价**。改动已 `git checkout -- app/GpuOverlay.cs` 回滚，`bin\danmaku-overlay.exe` 未重建未替换。 |
 | O8 | | |
 | O9 | | |
 | O10 | | |
 | O11 | | |
 | O12 | | |
+
+---
+
+## 6. O1 之后的处理顺序（2027-01-02 判定：渲染端为主）
+
+**结论**：只采集不掉帧，开启渲染弹幕后才掉 → 优先做渲染端（O2/O3/O7/O8/O11 + 复测 O5）；采集端 O9/O10 暂缓。
+
+原则：每步只改一项 → 测 2~3 分钟 → 记读数 → 有效保留、无效回滚，避免多项叠加后说不清归因。
+
+| 顺序 | 项 | 为什么先做 | 怎么验 |
+|---|---|---|---|
+| 1 | **先复测 O5 现状** | O5 已实施（渲染线程 `BelowNormal` + 删 `timeBeginPeriod`），但还没在补帧场景量过 | 开 LS + 正常「开始抓弹幕」看 2~3 分钟 FPS，对比你之前记的「掉 5 帧」；已回上就停在这里，不用继续动刀 |
+| 2 | **O3 确认 LS 捕获方式** | 若 LS 是全屏/显示器捕获，弹幕文字会进光流；「渲染才掉」最直接的零成本解释 | 看 LS 里选的是窗口还是全屏/显示器；若是全屏改为捕获视频窗口后重测 |
+| 3 | **O2 拆显卡**（仅双显卡） | 当前 `runtime/overlay-config.json` 里 `gpuAdapter=discrete`（弹幕窗在独显）；若 LS 也在独显，改放核显是关键 | 控制中心「选卡」切到核显重启弹幕窗，重测 2 分钟 |
+| 4 | **O7 去 `WS_EX_LAYERED` + `LWA_ALPHA`** | 分层透明窗阻断 MPO、多一层 DWM 重定向；DComp 已能承接透明度 | 改后确认弹幕视觉/点击穿透无回归 + FPS。**已测（2027-01-02），不采用**：去 LAYERED 后跨进程穿透回归（hitprobe `CLICK-THROUGH: FAIL`），代码已回滚，见第 5 节 O7 |
+| 5 | **O8 MakeTile 去同步化**（缓存 + 后台线程） | 渲染端最大 CPU 热点：GDI+、模糊、逐像素都在渲染线程同步做 | FPS + 控制中心弹幕窗统计（`drawMsAvg`/`slowFrames`） |
+| 6 | **O11 帧提交降半（30fps）或脏矩形** | 若前几项还差 1~2 fps，用它收尾 | 肉眼顺滑度 + FPS |
+| 7 | **O6 空闲唤醒 / O4 试 quarter** | 低优先：O6 只影响空闲期；O4 当前已是 `half`，只有 `quarter` 可试 | 低收益，按需 |
+| — | O9 / O10 | O1 证明采集端非主因，已标 `[-]` 暂缓 | — |
