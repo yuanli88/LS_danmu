@@ -2004,3 +2004,28 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
   - 视觉：`-Demo -Stats -Region half -FontSize 34 -Speed 130 -Opacity 0.55 -Seconds 7 -ShotPath %TEMP%\o7-shot.png` → 截图确认字号 34 探针弹幕清晰上屏、半透明约 55%（暗底白色文字最亮采样 lum≈152 ≈ 0.55×255+0.45×27）、无花屏/黑底/残影，与同屏生产字号 20 弹幕观感一致；`avgPacedFps=165.2 slowFrames=0 exitCode=0`（该轮 hitprobe 480,270 同样 `isSelf=True`，FAIL）。
 - 结论：跨进程点击穿透 FAIL，与第四十九节历史结论一致——非分层窗下 `WS_EX_TRANSPARENT` + `HTTRANSPARENT` 只对同线程生效（进程内 `WindowFromPoint isSelf=False` 属同线程假象），`WS_EX_LAYERED` 是跨进程穿透的必要代价，O7 的 MPO/DWM 收益无法以丢失真实鼠标穿透换取。
 - 处理：`app/GpuOverlay.cs` 已 `git checkout --` 回滚；`bin\danmaku-overlay.exe` 未重建未替换；`docs/TODO-fps-drop.md` O7 标 `[-] 不采用` 并在第 5 节回填证据。后人不必再试该方案。
+
+---
+
+## 六十八、小黄鸭补帧掉帧 O8：MakeTile 去同步化（LRU 缓存 + 后台贴图线程）（2027-01-02）
+
+需求（施工单 `docs/TODO-fps-drop.md` 序号 O8）：把渲染线程上的 GDI+ 测量/栅格化/模糊/预乘移出热路径——① 按「文本+字号」LRU 缓存 ② 复用同一 `Graphics` 做 `MeasureString` ③ 栅格化移到后台生产者线程，渲染线程只提交就绪贴图，未就绪下一帧上屏；④ DirectWrite 替代 GDI+ 本次不做（改动面与视觉一致性风险大）。
+
+- `app/GpuOverlay.cs`（纯 ASCII / C# 5，无 C# 6+ 语法；未改采集端/窗口样式/其它 O 项）：
+  - 测量（渲染线程）：`MakeTile` 拆为 `MeasureTile`（复用 lazy 创建的 1×1 `Bitmap`+`Graphics`+预设 flags 的 `StringFormat`，`MeasureString` 参数/截断循环/`\u2026`/w,h 公式与原版一致）与 `RasterizeTile`（原栅格化代码原样迁移：黑字 → r=3 两遍 `Blur` → 白字 → 逐像素预乘 → repack）。
+  - LRU 缓存（仅渲染线程）：key=`text + "|" + fontSize`，value=成品预乘紧凑 BGRA `{pix,w,h}`；`Dictionary`+`LinkedList` 实现，上限 ≤400 条且 ≤16MB，超限按 LRU 淘汰；命中时只 `CreateTileBitmap` 上传，不碰 GDI+。
+  - 后台生产者线程 `danmaku-tile`：`IsBackground=true`、`Priority=BelowNormal`、自建同参 `Font`（GDI+ 线程亲缘）；请求/完成队列由 `tileLock` 保护、`AutoResetEvent` 唤醒；`Tick` 开头 `DrainTiles()` 非阻塞收割，结果入缓存并给仍在 `items` 里的等待 `Item` 挂 `Bmp`（下帧起上屏，≤1 帧），已淘汰/滚出的只入缓存；同 key 在途 job 合并（`TileWait`），重复文本不灌爆队列；`Item` 新增 `Dead`/`Pending` 标记，`ReleaseTile` 同步维护 `tilePending`。
+  - 同步回退：producer 启动失败/字体创建失败/中途退出/单 job 出错 → `SyncResolveWait` 用渲染线程自己的 `font` 同步栅格化（`MakeTile`），功能不瘫。
+  - 诊断（只进 verbose 日志，stats JSON 15 个字段契约未动未加键）：`GPU init complete ... tiles=async+lru`（回退 `tiles=sync`）；2s `tick` 行追加 `tileHits/tileMiss/tilePending/tileMsAvg/measMsAvg/tileCache`；`render loop end` 追加 `tileHits/tileMiss/tilePending/tileCache`。
+  - 退出：`CleanupGpu` 先 `StopTileProducer()`（`Join(500)`，超时放生后台线程，生产者释放自身 `Font`），再 Dispose 测量用 `StringFormat/Graphics/Bitmap` 并清空缓存/等待表。
+- 像素一致性验证：独立脚本对比旧 `MakeTile`（每条新建 GDI+ 对象）与新路径（复用测量 + `RasterizeTile`），13 组文本（超长截断/短文本/ASCII/emoji/中英混排/200 字压力串）× 字号 30、20：w/h 与输出字节全等（diff=0）。
+- 构建：`tools\build-overlay.ps1`（`dotnet build app/Overlay/Overlay.csproj -c Release`）0 警告 0 错误，`bin\danmaku-overlay.exe` 68,608 字节；旧 exe（61,440 字节）改名 `bin\danmaku-overlay.prev-20270102-174629.exe`（构建时未见运行中的 danmaku-overlay 进程，仍按 O5 做法留旧件；若有旧实例在跑仍为旧代码，停一次弹幕窗即生效，旧文件停后可删）。
+- 实测（隔离探针 `tools\gpu-probe\run-gpu-probe.ps1`，不碰生产实例/runtime；各轮 `tiles=async+lru`、`stats fields: all 15 present`、`renderer=gpu`、`leftover window: hwnd=0x0`、`CLICK-THROUGH: PASS`、exit 0）：
+  - 基线 `-Demo -Stats -DemoInterval 300 -Region quarter -Opacity 0.0 -Seconds 10`：`avgPacedFps=166.1 slowFrames=0`；`tileHits` 2→7→10→15→17、`tileMiss=8`（8 个 demo 词各 1 次）、`tilePending=0`、`tileMsAvg` 0.82~4.08ms、`measMsAvg` 0.13~1.21ms、`tileCache=8`。
+  - 高密度 `-Demo -Stats -DemoInterval 100 -Region full -Opacity 0.0 -Seconds 12`：`avgPacedFps=164.9 slowFrames=0`，`tileHits=89 tileMiss=8 tilePending=0`，`tileMsAvg` 2.0~2.5ms，无 fatal/tile 失败日志。
+  - 缓存/截断（feed 20 行、11 个唯一文本，含 2 条超长、重复 5+ 次、ASCII/emoji/中英混排）：`avgPacedFps=165.2 slowFrames=0`，`tileHits=9 tileMiss=11 tilePending=0 onscreen=20`（20 条全部上屏）；`-Opacity 0.0` 同 feed `avgPacedFps=165.6 tileHits=9 tileMiss=11 tilePending=0 onscreen=20 dropOld=0`；慢速截图确认超长文本带 `…` 截断、不变形，白字+柔和黑阴影、约 55% 半透明，无缺字/黑块/残影。
+  - 视觉 `-Demo -Stats -Region half -FontSize 34 -Speed 130 -Opacity 0.55 -Seconds 7`：`avgPacedFps=165.9 slowFrames=0`；截图字号 34 弹幕半透明白字+黑阴影、清晰可读，与同屏生产弹幕观感一致。
+  - 旧契约 `-Demo -Stats -DemoInterval 200 -Region full -MaxItems 15 -HotCfg -Opacity 0.0 -Seconds 10`：热更新 policy queue→drop、laneGap 48→200、opacity 0.2→0.349 生效；`MaxItems=15` → `onscreen=15 dropOld=21`；`tileHits=32 tileMiss=8 tilePending=0`；`avgPacedFps=165.2 slowFrames=0`。
+  - 同步回退：临时强制 `StartTileProducer` 返回 false（已还原，不留开关）→ `tiles=sync`、`tileHits` 1→13、`tileMiss=7`、`tilePending=0`、`avgPacedFps=165.6 slowFrames=0`、15 字段齐全、`CLICK-THROUGH: PASS`。
+- 文档：`docs/TODO-fps-drop.md` 顶部状态行、O8 行标 `[x] 已实施（2027-01-02）`、第 5 节 O8 回填完整实测证据、第 6 节顺序表第 5 行标注已实施。
+- 未做项：④ DirectWrite 替代 GDI+ 不做（改动面大、文字/阴影观感风险高，留待以后）；O8 的 LS 输出 FPS 实际收益待按第 4 节实测。

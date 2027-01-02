@@ -19,6 +19,14 @@
 //   - text tile pipeline is the same GDI+ one as DibOverlay.MakeTile (YaHei
 //     Regular, Pad=8, black text -> r=3 two-pass box blur -> white text ->
 //     premultiplied), then uploaded once per bubble as an ID2D1Bitmap1.
+//     O8: the render thread only measures/truncates with one reusable
+//     Graphics and looks up an LRU cache (key text+"|"+fontSize -> finished
+//     premultiplied BGRA, <=400 entries and <=16MB); on a miss a background
+//     producer thread ("danmaku-tile", BelowNormal, own Font) rasterizes the
+//     tile and the render thread attaches it on a later frame (items with
+//     Bmp==null are skipped by DrawFrame). Same-key requests share one job.
+//     If the producer is unavailable the render thread rasterizes
+//     synchronously with the old MakeTile path.
 //   - whole-layer opacity: IDCompositionEffectGroup::SetOpacity on the root
 //     visual with QuantizedAlpha(opacity) = (byte)(opacity*255)/255; if the
 //     effect group cannot be used it degrades to DrawBitmap(opacity=alpha).
@@ -595,6 +603,8 @@ public class GpuOverlay
         public int W, H;
         public double X;
         public int Y, Lane;
+        public bool Dead;      // removed from items, tile released
+        public bool Pending;   // waiting for the background tile producer
     }
     class FeedMsg { public string T; }
     readonly List<Item> items = new List<Item>();
@@ -616,8 +626,46 @@ public class GpuOverlay
     double statsWindowStartMs, logWindowStartMs, lastFramePeriodMs;
     double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs, lastCfgMs;
 
-    // ---------------- text tiles ----------------
-    Font font;
+    // ---------------- text tiles (O8: cache + background producer) ----------------
+    Font font;                       // render thread: MeasureString (and sync fallback raster)
+
+    // Render-thread measurement scratch (lazy): one reusable 1x1 Bitmap +
+    // Graphics + StringFormat instead of allocating them for every bubble.
+    Bitmap measureBmp;
+    Graphics measureG;
+    StringFormat measureSf;
+    bool measureReady;
+
+    // LRU tile cache (render thread only): key = text + "|" + fontSize ->
+    // finished premultiplied compact BGRA tile.
+    const int TileCacheMaxEntries = 400;
+    const long TileCacheMaxBytes = 16L * 1024 * 1024;
+    class TileCacheEntry { public string Key; public byte[] Pix; public int W, H; }
+    readonly Dictionary<string, LinkedListNode<TileCacheEntry>> tileCache = new Dictionary<string, LinkedListNode<TileCacheEntry>>();
+    readonly LinkedList<TileCacheEntry> tileCacheLru = new LinkedList<TileCacheEntry>();
+    long tileCacheBytes;
+    long tileHits, tileMiss;         // render thread, cumulative
+    int tilePending;                 // render thread: items still waiting for a tile
+
+    // Background tile producer. The render thread queues jobs and drains
+    // results; the producer only touches its own Font and the shared queues.
+    class TileJob { public string Key; public string Shown; public int W, H; }
+    class TileResult { public string Key; public string Shown; public int W, H; public byte[] Pix; public bool Ok; public string Err; public double Ms; }
+    // One in-flight job per key; every item waiting for that key joins it (render thread only).
+    class TileWait { public string Key; public string Shown; public int W, H; public List<Item> Items = new List<Item>(); }
+    readonly Dictionary<string, TileWait> tileWaiters = new Dictionary<string, TileWait>();
+    readonly object tileLock = new object();
+    readonly Queue<TileJob> tileReq = new Queue<TileJob>();       // render -> producer
+    readonly Queue<TileResult> tileDone = new Queue<TileResult>(); // producer -> render
+    AutoResetEvent tileReqEvent;
+    Thread tileThread;
+    volatile bool tileStop;
+    volatile bool tileProducerAlive; // false -> render thread rasterizes synchronously
+    bool tilesAsync;                 // producer started at init (log: tiles=async+lru)
+
+    // render-thread tile timing accumulators for the 2s verbose tick line
+    double tileMsAccum, measMsAccum;
+    long tileMsCount, measMsCount;
 
     // ---------------- idle pacing (compositor clock) ----------------
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
@@ -1262,9 +1310,11 @@ public class GpuOverlay
         if (hr < 0) return FallbackOrFail("IDCompositionDevice.Commit", hr);
         VLog("init", "DirectComposition OK (device/target/visual(root, content=swapchain), committed)");
 
+        tilesAsync = StartTileProducer();
         ResolveClockWait();
         LogAlways("init", "GPU init complete (driver=" + driverUsed + " adapter=" + adapterName + " mode=" + EffectiveAdapterMode() + " requested=" + adapterMode +
-            " paced=" + PacingMode() + " prio=" + renderPriority + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount + ")");
+            " paced=" + PacingMode() + " prio=" + renderPriority + " opacity=" + (effectOpacityOk ? "effect-group" : "per-tile") + " lanes=" + laneCount +
+            " tiles=" + (tilesAsync ? "async+lru" : "sync") + ")");
         return true;
     }
 
@@ -1380,21 +1430,26 @@ public class GpuOverlay
             if (verbose && now - logWindowStartMs >= 2000.0) {
                 double span = Math.Max(1.0, now - logWindowStartMs);
                 double vfps = (pacedTotal - lastLogPaced) * 1000.0 / span;
+                double tileMsAvg = tileMsCount > 0 ? tileMsAccum / tileMsCount : 0.0;
+                double measMsAvg = measMsCount > 0 ? measMsAccum / measMsCount : 0.0;
                 VLog("tick", string.Format(CultureInfo.InvariantCulture,
-                    "t={0:0.0}s pacedFps={1:0.0} pacedTotal={2} presentedTotal={3} onscreen={4} queued={5} drawMsAvg={6:0.00} slowFrames={7} mode={8} frameMs={9:0.0} opacity={10:0.0000} policy={11} laneGap={12} needClear={13} clockFail={14}",
+                    "t={0:0.0}s pacedFps={1:0.0} pacedTotal={2} presentedTotal={3} onscreen={4} queued={5} drawMsAvg={6:0.00} slowFrames={7} mode={8} frameMs={9:0.0} opacity={10:0.0000} policy={11} laneGap={12} needClear={13} clockFail={14} tileHits={15} tileMiss={16} tilePending={17} tileMsAvg={18:0.00} measMsAvg={19:0.00} tileCache={20}",
                     now / 1000.0, vfps, pacedTotal, framesPresented, items.Count, QueueCount(),
                     drawCount > 0 ? drawAccum / drawCount : 0.0, slowFrames, PacingMode(), lastFramePeriodMs,
-                    appliedAlpha, queuePolicy, laneGap, needClear, clockFailTotal));
+                    appliedAlpha, queuePolicy, laneGap, needClear, clockFailTotal,
+                    tileHits, tileMiss, tilePending, tileMsAvg, measMsAvg, tileCache.Count));
                 logWindowStartMs = now;
                 lastLogPaced = pacedTotal;
                 drawAccum = 0; drawCount = 0;
+                tileMsAccum = 0; tileMsCount = 0; measMsAccum = 0; measMsCount = 0;
             }
         }
 
         double elapsedMs = Math.Max(1.0, sw.Elapsed.TotalMilliseconds);
         VLog("stats", string.Format(CultureInfo.InvariantCulture,
-            "render loop end: pacedTotal={0} presentedTotal={1} elapsed={2:0.00}s avgPacedFps={3:0.0} slowFrames={4} remainingItems={5} exitCode={6} clockFailTotal={7}",
-            pacedTotal, framesPresented, elapsedMs / 1000.0, pacedTotal * 1000.0 / elapsedMs, slowFrames, items.Count, exitCode, clockFailTotal));
+            "render loop end: pacedTotal={0} presentedTotal={1} elapsed={2:0.00}s avgPacedFps={3:0.0} slowFrames={4} remainingItems={5} exitCode={6} clockFailTotal={7} tileHits={8} tileMiss={9} tilePending={10} tileCache={11}",
+            pacedTotal, framesPresented, elapsedMs / 1000.0, pacedTotal * 1000.0 / elapsedMs, slowFrames, items.Count, exitCode, clockFailTotal,
+            tileHits, tileMiss, tilePending, tileCache.Count));
     }
 
     // Idle pacing: wait for the next compositor clock tick; any persistent
@@ -1451,6 +1506,7 @@ public class GpuOverlay
     // =============== tick (same order and periods as DibOverlay.Tick) ===============
     void Tick(double nowMs, double dt)
     {
+        DrainTiles();   // O8: non-blocking pickup of finished background tiles
         if (nowMs - lastPollMs >= 120) {
             lastPollMs = nowMs;
             if (demo) MakeDemo(nowMs); else PollFeed();
@@ -1520,22 +1576,69 @@ public class GpuOverlay
         int lane = FreeLane();
         if (lane < 0) return false;
 
-        byte[] pix; int w, h, st;
-        MakeTile(text, out pix, out w, out h, out st);
-        ID2D1Bitmap1 bmp = CreateTileBitmap(pix, w, h);
-        if (bmp == null) {
-            if (tileFailLogs < 5) {
-                tileFailLogs++;
-                LogAlways("tile", "CreateBitmap failed (" + w + "x" + h + "); bubble skipped");
-            }
+        string key = text + "|" + fontSize.ToString(CultureInfo.InvariantCulture);
+
+        // 1) LRU cache hit (render thread only, no GDI+): upload the stored tile.
+        byte[] cpix; int cw, ch;
+        if (TileCacheGet(key, out cpix, out cw, out ch)) {
+            tileHits++;
+            ID2D1Bitmap1 cbmp = CreateTileBitmap(cpix, cw, ch);
+            if (cbmp == null) { TileFailLog(cw, ch); return true; }
+            AddItem(NewItem(cbmp, cw, ch, lane), lane);
+            return true;
+        }
+        tileMiss++;
+
+        // 2) No producer: old synchronous path (measure + raster on this thread).
+        if (!tileProducerAlive) {
+            byte[] pix; int w, h, st;
+            MakeTile(text, out pix, out w, out h, out st);
+            TileCachePut(key, pix, w, h);
+            ID2D1Bitmap1 bmp = CreateTileBitmap(pix, w, h);
+            if (bmp == null) { TileFailLog(w, h); return true; }
+            AddItem(NewItem(bmp, w, h, lane), lane);
             return true;
         }
 
+        // 3) Async: cheap measure/truncate here, rasterize on the producer thread.
+        long m0 = Stopwatch.GetTimestamp();
+        string shown; int mw, mh;
+        MeasureTile(text, out shown, out mw, out mh);
+        measMsAccum += (double)(Stopwatch.GetTimestamp() - m0) * 1000.0 / (double)Stopwatch.Frequency;
+        measMsCount++;
+
+        Item it = NewItem(null, mw, mh, lane);
+        it.Pending = true; tilePending++;
+        AddItem(it, lane);
+
+        TileWait wait;
+        if (tileWaiters.TryGetValue(key, out wait)) {
+            wait.Items.Add(it);          // same key already queued/in flight: join that job
+            return true;
+        }
+        wait = new TileWait();
+        wait.Key = key; wait.Shown = shown; wait.W = mw; wait.H = mh;
+        wait.Items.Add(it);
+        tileWaiters[key] = wait;
+        TileJob job = new TileJob();
+        job.Key = key; job.Shown = shown; job.W = mw; job.H = mh;
+        lock (tileLock) { tileReq.Enqueue(job); }
+        try { if (tileReqEvent != null) tileReqEvent.Set(); } catch { }
+        return true;
+    }
+
+    Item NewItem(ID2D1Bitmap1 bmp, int w, int h, int lane)
+    {
         Item it = new Item();
         it.Bmp = bmp; it.W = w; it.H = h;
         it.X = winW;
         it.Y = margin + lane * laneH;
         it.Lane = lane;
+        return it;
+    }
+
+    void AddItem(Item it, int lane)
+    {
         items.Add(it);
         laneLast[lane] = it;
 
@@ -1548,12 +1651,21 @@ public class GpuOverlay
                 dropOld++;
             }
         }
-        return true;
+    }
+
+    void TileFailLog(int w, int h)
+    {
+        if (tileFailLogs < 5) {
+            tileFailLogs++;
+            LogAlways("tile", "CreateBitmap failed (" + w + "x" + h + "); bubble skipped");
+        }
     }
 
     void ReleaseTile(Item it)
     {
         if (it == null) return;
+        it.Dead = true;
+        if (it.Pending) { it.Pending = false; if (tilePending > 0) tilePending--; }
         if (it.Bmp != null) { Rel(it.Bmp); it.Bmp = null; }
     }
 
@@ -1640,32 +1752,51 @@ public class GpuOverlay
 
     // =============== text tile (verbatim port of DibOverlay.MakeTile/Blur) ===============
     // One tile per bubble: black text -> r=3 two-pass box blur -> white text -> premultiplied BGRA.
+    // O8: split into MeasureTile (render thread, reusable Graphics) and
+    // RasterizeTile (background producer; also used by the sync fallback).
     void MakeTile(string text, out byte[] pix, out int w, out int h, out int st)
     {
-        string shown = text;
-        SizeF sz;
-        using (var probe = new Bitmap(1, 1))
-        using (var pg = Graphics.FromImage(probe))
-        using (var sf = StringFormat.GenericTypographic) {
-            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
-            sz = pg.MeasureString(text, font, new PointF(0, 0), sf);
+        string shown;
+        MeasureTile(text, out shown, out w, out h);
+        pix = RasterizeTile(font, shown, w, h);
+        st = w * 4;
+    }
 
-            // GDI+ has no automatic ellipsis: drop characters until it fits.
-            double maxW = Math.Min(winW - 2 * margin, winW * 0.62) - Pad * 2;
-            if (sz.Width > maxW) {
-                for (int n = text.Length - 1; n > 0; n--) {
-                    string cut = text.Substring(0, n) + "\u2026";
-                    SizeF s2 = pg.MeasureString(cut, font, new PointF(0, 0), sf);
-                    if (s2.Width <= maxW) { shown = cut; sz = s2; break; }
-                    if (n == 1) { shown = "\u2026"; sz = pg.MeasureString(shown, font, new PointF(0, 0), sf); break; }
-                }
+    // Measure + ellipsis truncation on the render thread. Same MeasureString
+    // arguments, truncation loop and w/h formulas as the old MakeTile, but the
+    // 1x1 Bitmap / Graphics / StringFormat are created once and reused.
+    void MeasureTile(string text, out string shown, out int w, out int h)
+    {
+        if (!measureReady) {
+            measureBmp = new Bitmap(1, 1);
+            measureG = Graphics.FromImage(measureBmp);
+            measureSf = StringFormat.GenericTypographic;
+            measureSf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            measureReady = true;
+        }
+        shown = text;
+        SizeF sz = measureG.MeasureString(text, font, new PointF(0, 0), measureSf);
+
+        // GDI+ has no automatic ellipsis: drop characters until it fits.
+        double maxW = Math.Min(winW - 2 * margin, winW * 0.62) - Pad * 2;
+        if (sz.Width > maxW) {
+            for (int n = text.Length - 1; n > 0; n--) {
+                string cut = text.Substring(0, n) + "\u2026";
+                SizeF s2 = measureG.MeasureString(cut, font, new PointF(0, 0), measureSf);
+                if (s2.Width <= maxW) { shown = cut; sz = s2; break; }
+                if (n == 1) { shown = "\u2026"; sz = measureG.MeasureString(shown, font, new PointF(0, 0), measureSf); break; }
             }
         }
-
         w = (int)Math.Ceiling(sz.Width) + Pad * 2;
         h = Math.Max((int)Math.Ceiling(sz.Height), (int)Math.Ceiling(font.GetHeight())) + Pad * 2;
-        st = w * 4;
+    }
 
+    // Rasterize a measured tile. `f` must be the caller's own Font instance
+    // (GDI+ objects are thread-affine); every other GDI+ object is local to
+    // this call. Returns compact premultiplied BGRA (w*4*h bytes).
+    static byte[] RasterizeTile(Font f, string shown, int w, int h)
+    {
+        byte[] pix;
         using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
         using (var g = Graphics.FromImage(bmp)) {
             g.TextRenderingHint = TextRenderingHint.AntiAlias;   // grayscale AA (no ClearType fringes on transparent background)
@@ -1678,7 +1809,7 @@ public class GpuOverlay
                 sf.FormatFlags |= StringFormatFlags.NoWrap;
 
                 // shadow first, blur it, white text last (reverse order would blur the white text too)
-                g.DrawString(shown, font, black, new PointF(Pad, Pad), sf);
+                g.DrawString(shown, f, black, new PointF(Pad, Pad), sf);
 
                 var rect = new Rectangle(0, 0, w, h);
                 BitmapData bd = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
@@ -1690,7 +1821,7 @@ public class GpuOverlay
                     Marshal.Copy(buf, 0, bd.Scan0, n);
                 } finally { bmp.UnlockBits(bd); }
 
-                g.DrawString(shown, font, white, new PointF(Pad, Pad), sf);
+                g.DrawString(shown, f, white, new PointF(Pad, Pad), sf);
             }
 
             // straight alpha -> premultiplied
@@ -1712,9 +1843,202 @@ public class GpuOverlay
                     byte[] packed = new byte[w * 4 * h];
                     for (int y = 0; y < h; y++)
                         Buffer.BlockCopy(pix, y * bd2.Stride, packed, y * w * 4, w * 4);
-                    pix = packed; st = w * 4;
+                    pix = packed;
                 }
             } finally { bmp.UnlockBits(bd2); }
+        }
+        return pix;
+    }
+
+    // =============== tile LRU cache (render thread only) ===============
+    bool TileCacheGet(string key, out byte[] pix, out int w, out int h)
+    {
+        LinkedListNode<TileCacheEntry> node;
+        if (!tileCache.TryGetValue(key, out node)) { pix = null; w = 0; h = 0; return false; }
+        tileCacheLru.Remove(node);
+        tileCacheLru.AddFirst(node);
+        pix = node.Value.Pix; w = node.Value.W; h = node.Value.H;
+        return true;
+    }
+
+    void TileCachePut(string key, byte[] pix, int w, int h)
+    {
+        if (pix == null || w <= 0 || h <= 0) return;
+        if ((long)pix.Length > TileCacheMaxBytes) return;   // never cache a single oversized tile
+        LinkedListNode<TileCacheEntry> node;
+        if (tileCache.TryGetValue(key, out node)) {
+            tileCacheBytes -= node.Value.Pix.Length;
+            node.Value.Pix = pix; node.Value.W = w; node.Value.H = h;
+            tileCacheBytes += pix.Length;
+            tileCacheLru.Remove(node);
+        } else {
+            TileCacheEntry e = new TileCacheEntry();
+            e.Key = key; e.Pix = pix; e.W = w; e.H = h;
+            node = new LinkedListNode<TileCacheEntry>(e);
+            tileCache[key] = node;
+            tileCacheBytes += pix.Length;
+        }
+        tileCacheLru.AddFirst(node);
+        while (tileCacheLru.Count > TileCacheMaxEntries || tileCacheBytes > TileCacheMaxBytes) {
+            LinkedListNode<TileCacheEntry> last = tileCacheLru.Last;
+            if (last == null) break;
+            tileCacheLru.RemoveLast();
+            tileCache.Remove(last.Value.Key);
+            tileCacheBytes -= last.Value.Pix.Length;
+            if (last == node) break;
+        }
+    }
+
+    // =============== background tile producer (O8) ===============
+    bool StartTileProducer()
+    {
+        try {
+            tileStop = false;
+            if (tileReqEvent == null) tileReqEvent = new AutoResetEvent(false);
+            tileProducerAlive = true;
+            Thread t = new Thread(TileProducerProc);
+            t.IsBackground = true;
+            t.Name = "danmaku-tile";
+            t.Priority = ThreadPriority.BelowNormal;   // O8/O5: never outrank LS / browser threads
+            tileThread = t;
+            t.Start();
+            return true;
+        } catch (Exception ex) {
+            tileProducerAlive = false;
+            tileThread = null;
+            LogAlways("tile", "producer thread start failed (" + ex.GetType().Name + ": " + ex.Message + "); tiles use the synchronous path");
+            return false;
+        }
+    }
+
+    void StopTileProducer()
+    {
+        tileStop = true;
+        try { if (tileReqEvent != null) tileReqEvent.Set(); } catch { }
+        Thread t = tileThread;
+        tileThread = null;
+        if (t != null) {
+            try {
+                if (t.IsAlive && !t.Join(500))
+                    LogAlways("tile", "producer thread did not exit within 500ms; abandoning (background thread)");
+            } catch { }
+        }
+        tileProducerAlive = false;
+        lock (tileLock) { tileReq.Clear(); tileDone.Clear(); }
+    }
+
+    // Producer thread: owns its Font (GDI+ thread affinity), rasterizes one
+    // job at a time with the exact same RasterizeTile as the sync path, and
+    // posts the result back. Exiting clears tileProducerAlive so the render
+    // thread falls back to synchronous rasterization for anything pending.
+    void TileProducerProc()
+    {
+        Font pFont = null;
+        try {
+            try {
+                pFont = new Font("Microsoft YaHei", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            } catch (Exception ex) {
+                LogAlways("tile", "producer font creation failed (" + ex.GetType().Name + ": " + ex.Message + "); falling back to sync tiles");
+                return;
+            }
+            while (true) {
+                TileJob job = null;
+                lock (tileLock) {
+                    if (tileStop) break;
+                    if (tileReq.Count > 0) job = tileReq.Dequeue();
+                }
+                if (job == null) {
+                    if (tileReqEvent != null) tileReqEvent.WaitOne(100);
+                    continue;
+                }
+                TileResult res = new TileResult();
+                res.Key = job.Key; res.Shown = job.Shown; res.W = job.W; res.H = job.H;
+                long t0 = Stopwatch.GetTimestamp();
+                try {
+                    res.Pix = RasterizeTile(pFont, job.Shown, job.W, job.H);
+                    res.Ok = res.Pix != null && res.Pix.Length == job.W * 4 * job.H;
+                    if (!res.Ok) res.Err = "unexpected tile buffer size";
+                } catch (Exception ex) {
+                    res.Ok = false; res.Pix = null;
+                    res.Err = ex.GetType().Name + ": " + ex.Message;
+                }
+                res.Ms = (double)(Stopwatch.GetTimestamp() - t0) * 1000.0 / (double)Stopwatch.Frequency;
+                lock (tileLock) { tileDone.Enqueue(res); }
+            }
+        } catch (Exception ex) {
+            LogAlways("tile", "producer thread exception: " + ex.GetType().Name + ": " + ex.Message);
+        } finally {
+            try { if (pFont != null) pFont.Dispose(); } catch { }
+            lock (tileLock) { tileProducerAlive = false; }
+        }
+    }
+
+    // Render thread, non-blocking: move finished tiles into the cache and
+    // attach a D2D bitmap to every still-alive item waiting for that key.
+    void DrainTiles()
+    {
+        List<TileResult> done = null;
+        bool alive;
+        lock (tileLock) {
+            if (tileDone.Count > 0) { done = new List<TileResult>(tileDone); tileDone.Clear(); }
+            alive = tileProducerAlive;
+        }
+        if (done != null) {
+            for (int i = 0; i < done.Count; i++) {
+                TileResult res = done[i];
+                TileWait wait;
+                if (!tileWaiters.TryGetValue(res.Key, out wait)) continue;
+                tileWaiters.Remove(res.Key);
+                tileMsAccum += res.Ms; tileMsCount++;
+                if (res.Ok && res.Pix != null) {
+                    TileCachePut(res.Key, res.Pix, res.W, res.H);
+                    for (int j = 0; j < wait.Items.Count; j++) AttachTile(wait.Items[j], res.Pix, res.W, res.H);
+                } else {
+                    if (tileFailLogs < 5) {
+                        tileFailLogs++;
+                        LogAlways("tile", "producer raster failed (" + (res.Err != null ? res.Err : "unknown") + "); falling back to sync tile");
+                    }
+                    SyncResolveWait(wait);
+                }
+            }
+        }
+        if (!alive && tileWaiters.Count > 0) {
+            // Producer died mid-run: finish every outstanding key synchronously.
+            List<TileWait> all = new List<TileWait>(tileWaiters.Values);
+            tileWaiters.Clear();
+            lock (tileLock) { tileReq.Clear(); }
+            for (int i = 0; i < all.Count; i++) SyncResolveWait(all[i]);
+        }
+    }
+
+    void AttachTile(Item it, byte[] pix, int w, int h)
+    {
+        if (it == null) return;
+        if (it.Pending) { it.Pending = false; if (tilePending > 0) tilePending--; }
+        if (it.Dead || it.Bmp != null) return;
+        ID2D1Bitmap1 bmp = CreateTileBitmap(pix, w, h);
+        if (bmp == null) { TileFailLog(w, h); return; }
+        it.Bmp = bmp;
+    }
+
+    // Synchronous fallback on the render thread (producer unavailable/failed).
+    void SyncResolveWait(TileWait wait)
+    {
+        byte[] pix = null;
+        try {
+            pix = RasterizeTile(font, wait.Shown, wait.W, wait.H);
+        } catch (Exception ex) {
+            LogAlways("tile", "sync fallback raster failed: " + ex.GetType().Name + ": " + ex.Message);
+            pix = null;
+        }
+        if (pix != null) TileCachePut(wait.Key, pix, wait.W, wait.H);
+        for (int j = 0; j < wait.Items.Count; j++) {
+            Item it = wait.Items[j];
+            if (pix == null) {
+                if (it.Pending) { it.Pending = false; if (tilePending > 0) tilePending--; }
+                continue;
+            }
+            AttachTile(it, pix, wait.W, wait.H);
         }
     }
 
@@ -1966,6 +2290,7 @@ public class GpuOverlay
     // =============== cleanup (render thread) ===============
     void CleanupGpu()
     {
+        StopTileProducer();   // O8: stop the background tile producer first
         if (items.Count > 0) {
             for (int i = 0; i < items.Count; i++) ReleaseTile(items[i]);
             items.Clear();
@@ -1989,6 +2314,17 @@ public class GpuOverlay
         Rel(dxgiDevice); dxgiDevice = null;
         Rel(d3dDevice); d3dDevice = null;
         if (d3dContext != IntPtr.Zero) { try { Marshal.Release(d3dContext); } catch { } d3dContext = IntPtr.Zero; }
-        VLog("cleanup", "GPU objects released");
+        // O8: render-thread measurement scratch + tile cache / waiter state
+        try { if (measureSf != null) measureSf.Dispose(); } catch { }
+        measureSf = null;
+        try { if (measureG != null) measureG.Dispose(); } catch { }
+        measureG = null;
+        try { if (measureBmp != null) measureBmp.Dispose(); } catch { }
+        measureBmp = null;
+        measureReady = false;
+        tileCache.Clear(); tileCacheLru.Clear(); tileCacheBytes = 0;
+        tileWaiters.Clear();
+        tilePending = 0;
+        VLog("cleanup", "GPU objects released; tiles=" + (tilesAsync ? "async+lru" : "sync"));
     }
 }
