@@ -603,7 +603,9 @@ function startUi() {
   });
 
   server.on('error', (e) => {
-    console.log(`控制台端口 ${cfg.UI_PORT} 起不来：${e.message}`);
+    // 端口被占用等导致 HTTP 服务起不来：明确记日志并结束进程，避免服务活着但控制中心不可用
+    console.error(`控制中心启动失败：端口 ${cfg.UI_PORT} 无法监听（${e && e.message ? e.message : e}）`);
+    process.exit(1);
   });
 
   server.listen(cfg.UI_PORT, '127.0.0.1', () => {

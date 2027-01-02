@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const cfg = require('./config');
+const { writeFileAtomic, readJsonFile } = require('./atomic-write');
 
 const now = () => Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,8 +95,7 @@ function writeState() {
     state.funnel = funnel;
   }
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+    writeFileAtomic(cfg.STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
   } catch {}
 }
 
@@ -116,57 +116,50 @@ function appendDramaFeed(line) {
 
 function saveSourceCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.SOURCE_FILE, JSON.stringify(runtime.sourceCfg, null, 2), 'utf8');
+    writeFileAtomic(cfg.SOURCE_FILE, JSON.stringify(runtime.sourceCfg, null, 2), 'utf8');
   } catch {}
 }
 
 function saveDramaCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.DRAMA_CFG_FILE, JSON.stringify(runtime.dramaCfg, null, 2), 'utf8');
+    writeFileAtomic(cfg.DRAMA_CFG_FILE, JSON.stringify(runtime.dramaCfg, null, 2), 'utf8');
   } catch {}
 }
 
 function saveCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
     // 文件里可能有控制中心不管的字段（如 laneGap：弹幕窗每 0.5 秒直接读文件，控制中心不展示），
     // 先读旧文件把这类字段带上再写，免得拖一次透明度/改一次字号就把用户手工调的值冲掉
     let old = {};
     try {
-      const parsed = JSON.parse(fs.readFileSync(cfg.CFG_FILE, 'utf8'));
+      const parsed = readJsonFile(cfg.CFG_FILE);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) old = parsed;
     } catch {}
-    fs.writeFileSync(cfg.CFG_FILE, JSON.stringify(Object.assign({}, old, runtime.overlayCfg), null, 2), 'utf8');
+    writeFileAtomic(cfg.CFG_FILE, JSON.stringify(Object.assign({}, old, runtime.overlayCfg), null, 2), 'utf8');
   } catch {}
 }
 
 function saveFilter() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.FILTER_FILE, JSON.stringify(runtime.keywords, null, 2), 'utf8');
+    writeFileAtomic(cfg.FILTER_FILE, JSON.stringify(runtime.keywords, null, 2), 'utf8');
   } catch {}
 }
 
 function saveDanmakuCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.DANMAKU_CFG_FILE, JSON.stringify(runtime.danmakuCfg, null, 2), 'utf8');
+    writeFileAtomic(cfg.DANMAKU_CFG_FILE, JSON.stringify(runtime.danmakuCfg, null, 2), 'utf8');
   } catch {}
 }
 
 function saveRoomTidyCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.ROOM_TIDY_FILE, JSON.stringify(runtime.roomTidyCfg, null, 2), 'utf8');
+    writeFileAtomic(cfg.ROOM_TIDY_FILE, JSON.stringify(runtime.roomTidyCfg, null, 2), 'utf8');
   } catch {}
 }
 
 function savePageCleanCfg() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.PAGE_CLEAN_FILE, JSON.stringify(runtime.pageCleanCfg, null, 2), 'utf8');
+    writeFileAtomic(cfg.PAGE_CLEAN_FILE, JSON.stringify(runtime.pageCleanCfg, null, 2), 'utf8');
   } catch {}
 }
 

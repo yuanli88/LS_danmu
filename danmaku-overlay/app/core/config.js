@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { writeFileAtomic, readJsonFile } = require('./atomic-write');
 
 const ROOT = path.join(__dirname, '..', '..');
 
@@ -116,7 +117,7 @@ function guessBrowserType(exe) {
 function loadBrowserCfg() {
   const out = Object.assign({}, BROWSER_DEFAULT);
   try {
-    const saved = JSON.parse(fs.readFileSync(BROWSER_CFG_FILE, 'utf8'));
+    const saved = readJsonFile(BROWSER_CFG_FILE);
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
       if (BROWSER_TYPES.includes(saved.type)) out.type = saved.type;
       if (typeof saved.exe === 'string') out.exe = saved.exe.trim();
@@ -239,7 +240,7 @@ const ADAPTERS = ['auto', 'discrete', 'integrated'];
 function loadOverlayCfg() {
   const cfg = { region: 'full', fontSize: 20, opacity: 0.95, speed: 130, queuePolicy: 'queue', gpuAdapter: 'auto' };
   try {
-    const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
+    const saved = readJsonFile(CFG_FILE);
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
     const fontSize = clampFontSize(saved.fontSize);
     if (fontSize !== null) cfg.fontSize = fontSize;
@@ -268,7 +269,7 @@ function clampCooldown(v) {
 function loadDanmakuCfg() {
   const out = { cooldown: 0, scope: 'user' };
   try {
-    const saved = JSON.parse(fs.readFileSync(DANMAKU_CFG_FILE, 'utf8'));
+    const saved = readJsonFile(DANMAKU_CFG_FILE);
     out.cooldown = clampCooldown(saved.cooldown);
     if (COOLDOWN_SCOPES.includes(saved.scope)) out.scope = saved.scope;
   } catch {}
@@ -279,7 +280,7 @@ function loadDanmakuCfg() {
 function loadRoomTidyCfg() {
   const out = { auto: true };
   try {
-    const saved = JSON.parse(fs.readFileSync(ROOM_TIDY_FILE, 'utf8'));
+    const saved = readJsonFile(ROOM_TIDY_FILE);
     if (typeof saved.auto === 'boolean') out.auto = saved.auto;
   } catch {}
   return out;
@@ -366,7 +367,7 @@ function cleanExpr(preset, fullscreenOnly) {
 function loadPageCleanCfg() {
   const out = Object.assign({}, PAGE_CLEAN_DEFAULT);
   let raw = null;
-  try { raw = JSON.parse(fs.readFileSync(PAGE_CLEAN_FILE, 'utf8')); } catch {}
+  try { raw = readJsonFile(PAGE_CLEAN_FILE); } catch {}
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     let dirty = false;
     const p = parsePageCleanPreset(raw.preset);
@@ -374,8 +375,7 @@ function loadPageCleanCfg() {
     if (typeof raw.fullscreenOnly === 'boolean') out.fullscreenOnly = raw.fullscreenOnly; else dirty = true;
     if (dirty) {
       try {
-        fs.mkdirSync(RUNTIME, { recursive: true });
-        fs.writeFileSync(PAGE_CLEAN_FILE, JSON.stringify(out, null, 2), 'utf8');
+        writeFileAtomic(PAGE_CLEAN_FILE, JSON.stringify(out, null, 2), 'utf8');
       } catch {}
     }
   }
@@ -389,7 +389,7 @@ const SOURCE_NAMES = { douyin: '抖音直播', drama: '短剧播放器' };
 function loadSourceCfg() {
   const out = { source: 'douyin' };
   try {
-    const saved = JSON.parse(fs.readFileSync(SOURCE_FILE, 'utf8'));
+    const saved = readJsonFile(SOURCE_FILE);
     if (SOURCES.includes(saved.source)) out.source = saved.source;
   } catch {}
   return out;
@@ -405,7 +405,7 @@ const DRAMA_EARLY_MS = 250;
 function loadDramaCfg() {
   const out = { cooldown: 0, scope: 'user', dedup: false, earlyMs: DRAMA_EARLY_MS };
   try {
-    const saved = JSON.parse(fs.readFileSync(DRAMA_CFG_FILE, 'utf8'));
+    const saved = readJsonFile(DRAMA_CFG_FILE);
     out.cooldown = clampCooldown(saved.cooldown);
     if (COOLDOWN_SCOPES.includes(saved.scope)) out.scope = saved.scope;
     if (typeof saved.dedup === 'boolean') out.dedup = saved.dedup;
@@ -490,7 +490,7 @@ function dramaSeriesExpr(seriesId) {
 function loadKeywords() {
   let out = [];
   try {
-    const saved = JSON.parse(fs.readFileSync(FILTER_FILE, 'utf8'));
+    const saved = readJsonFile(FILTER_FILE);
     if (Array.isArray(saved)) {
       out = saved
         .map((x) => (typeof x === 'string' ? { k: x } : x))

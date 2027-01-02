@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const cfg = require('./config');
+const { writeFileAtomic, readJsonFile } = require('./atomic-write');
 
 const EXE_NAME = 'losslessscaling.exe';
 const CACHE_TTL = 10000;     // 缓存 10 秒；过期由后台异步刷新，不卡每秒一次的 /api/state 轮询
@@ -130,7 +131,7 @@ $o | ConvertTo-Json -Compress -Depth 4
 
 function loadSaved() {
   try {
-    const o = JSON.parse(fs.readFileSync(cfg.LOSSLESS_CFG_FILE, 'utf8'));
+    const o = readJsonFile(cfg.LOSSLESS_CFG_FILE);
     return o && typeof o.exe === 'string' ? o.exe.trim() : '';
   } catch {
     return '';
@@ -143,8 +144,7 @@ function saveSaved(exe) {
   savedExe = exe;
   try {
     if (exe) {
-      fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-      fs.writeFileSync(cfg.LOSSLESS_CFG_FILE, JSON.stringify({ exe }, null, 2), 'utf8');
+      writeFileAtomic(cfg.LOSSLESS_CFG_FILE, JSON.stringify({ exe }, null, 2), 'utf8');
     } else {
       try { fs.unlinkSync(cfg.LOSSLESS_CFG_FILE); } catch {}
     }

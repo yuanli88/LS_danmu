@@ -6,8 +6,8 @@
 // 文件格式：{ "rooms": [{ room, anchor, url, addedAt }] }
 // 兼容老的纯数组或字符串数组；坏条目直接跳过。旧文件里残留的 defaultRoom 字段忽略。
 
-const fs = require('fs');
 const cfg = require('./config');
+const { writeFileAtomic, readJsonFile } = require('./atomic-write');
 const { now, state } = require('./state');
 
 const MAX_ROOMS = 30;
@@ -40,7 +40,7 @@ function parseInput(raw) {
 function load() {
   const empty = { rooms: [] };
   let raw = null;
-  try { raw = JSON.parse(fs.readFileSync(cfg.ROOMS_FILE, 'utf8')); } catch { return empty; }
+  try { raw = readJsonFile(cfg.ROOMS_FILE); } catch { return empty; }
   const arr = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.rooms) ? raw.rooms : null);
   if (!arr) return empty;
 
@@ -65,8 +65,7 @@ let store = load();
 
 function save() {
   try {
-    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
-    fs.writeFileSync(cfg.ROOMS_FILE, JSON.stringify(store, null, 2), 'utf8');
+    writeFileAtomic(cfg.ROOMS_FILE, JSON.stringify(store, null, 2), 'utf8');
   } catch {}
 }
 

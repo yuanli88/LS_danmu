@@ -295,10 +295,14 @@ test('config: loadBrowserCfg 缺文件 / 坏 JSON / 非法值回退默认，不�
 
   fs.mkdirSync(path.dirname(f), { recursive: true });
 
-  // 坏 JSON → 默认，且不写回（文件内容保持原样）
+  // 坏 JSON → 默认，且不写回（文件内容保持原样）；同时备份 .corrupt 并打错误日志
   fs.writeFileSync(f, '{ not json', 'utf8');
-  assert.deepEqual(cfg.loadBrowserCfg(), def);
+  const origErr = console.error;
+  console.error = () => {};
+  try { assert.deepEqual(cfg.loadBrowserCfg(), def); } finally { console.error = origErr; }
   assert.equal(fs.readFileSync(f, 'utf8'), '{ not json');
+  assert.equal(fs.readFileSync(f + '.corrupt', 'utf8'), '{ not json');
+  fs.rmSync(f + '.corrupt', { force: true });
 
   // 合法值全部生效
   fs.writeFileSync(f, JSON.stringify({ type: 'chrome', exe: ' D:\\c\\chrome.exe ', uiType: 'edge', uiExe: 'C:\\e\\msedge.exe' }), 'utf8');
@@ -497,6 +501,101 @@ test('lossless: parseSteamLibraries 还原 VDF 转义反斜杠并按小写去重
   assert.deepEqual(lossless.parseSteamLibraries(''), []);
   assert.deepEqual(lossless.parseSteamLibraries(null), []);
   assert.deepEqual(lossless.parseSteamLibraries(undefined), []);
+});
+
+// ------------------------------ 配置原子写与损坏备份（atomic-write） ------------------------------
+
+test('atomic-write: 原子写内容正确、自动建父目录、无残留 .tmp；失败清理临时文件并抛错', () => {
+  const { writeFileAtomic } = require('../../app/core/atomic-write');
+  const dir = path.join(TMP_RUNTIME, 'atomic-test');
+  const f = path.join(dir, 'nested', 'cfg.json');
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  const obj = { source: 'drama', 关键词: ['a', 'b'] };
+  writeFileAtomic(f, JSON.stringify(obj, null, 2), 'utf8');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), obj);
+  // 再覆盖一次，内容以新的为准
+  writeFileAtomic(f, JSON.stringify({ ok: true }, null, 2), 'utf8');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { ok: true });
+  // 目录里只剩目标文件，没有 .tmp 残留
+  assert.deepEqual(fs.readdirSync(path.dirname(f)), ['cfg.json']);
+  assert.ok(!fs.readdirSync(dir).some((n) => n.includes('.tmp')));
+
+  // 失败（目标是已存在的目录，覆盖必失败）：抛错且临时文件被清掉
+  const badTarget = path.join(dir, 'target-dir');
+  fs.mkdirSync(badTarget, { recursive: true });
+  assert.throws(() => writeFileAtomic(badTarget, '{}', 'utf8'));
+  assert.ok(!fs.readdirSync(dir).some((n) => n.includes('.tmp')));
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('config: 配置文件坏 JSON 时回退默认、生成 .corrupt 备份并打错误日志，不抛异常', () => {
+  const f = cfg.DANMAKU_CFG_FILE;
+  assert.ok(f.startsWith(TMP_RUNTIME)); // 只动临时 --runtime
+  const bak = f + '.corrupt';
+  fs.rmSync(f, { force: true });
+  fs.rmSync(bak, { force: true });
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, '{ 坏 json', 'utf8');
+
+  const errs = [];
+  const origErr = console.error;
+  const origWarn = console.warn;
+  console.error = (...a) => { errs.push(a.join(' ')); };
+  console.warn = (...a) => { errs.push(a.join(' ')); };
+  let out;
+  try {
+    out = cfg.loadDanmakuCfg();
+  } finally {
+    console.error = origErr;
+    console.warn = origWarn;
+  }
+  assert.deepEqual(out, { cooldown: 0, scope: 'user' }); // 回退默认值
+  assert.ok(errs.some((s) => s.includes(f) && s.includes('解析失败'))); // 日志带文件名与原因
+  assert.equal(fs.readFileSync(bak, 'utf8'), '{ 坏 json'); // 原损坏内容备份到 .corrupt
+  assert.equal(fs.readFileSync(f, 'utf8'), '{ 坏 json');  // 原文件保持不动
+  fs.rmSync(f, { force: true });
+  fs.rmSync(bak, { force: true });
+
+  // 关键词同样走备份回退，便于事后找回
+  const kf = cfg.FILTER_FILE;
+  const kbak = kf + '.corrupt';
+  fs.rmSync(kf, { force: true });
+  fs.rmSync(kbak, { force: true });
+  fs.writeFileSync(kf, '[{"k":"关键词"', 'utf8');
+  console.error = () => {};
+  let kws;
+  try { kws = cfg.loadKeywords(); } finally { console.error = origErr; }
+  assert.deepEqual(kws, []);
+  assert.equal(fs.readFileSync(kbak, 'utf8'), '[{"k":"关键词"');
+  fs.rmSync(kf, { force: true });
+  fs.rmSync(kbak, { force: true });
+});
+
+test('config: 配置文件不存在时静默回退默认，不生成 .corrupt、不打日志', () => {
+  const f = cfg.SOURCE_FILE;
+  assert.ok(f.startsWith(TMP_RUNTIME));
+  const bak = f + '.corrupt';
+  fs.rmSync(f, { force: true });
+  fs.rmSync(bak, { force: true });
+
+  const logs = [];
+  const origErr = console.error;
+  const origWarn = console.warn;
+  console.error = (...a) => { logs.push(a.join(' ')); };
+  console.warn = (...a) => { logs.push(a.join(' ')); };
+  let out;
+  try {
+    out = cfg.loadSourceCfg();
+  } finally {
+    console.error = origErr;
+    console.warn = origWarn;
+  }
+  assert.deepEqual(out, { source: 'douyin' });
+  assert.equal(fs.existsSync(f), false);
+  assert.equal(fs.existsSync(bak), false);
+  assert.equal(logs.length, 0);
 });
 
 // ------------------------------ 弹幕窗启动命令构造（原生 exe，唯一入口） ------------------------------
