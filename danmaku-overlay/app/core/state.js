@@ -60,7 +60,6 @@ const runtime = {
   roomTidyCfg: cfg.loadRoomTidyCfg(), // 一键整理直播间：auto = 进房自动整理
   pageCleanCfg: cfg.loadPageCleanCfg(), // 画面清理：preset 0~3 + fullscreenOnly
   sourceCfg: cfg.loadSourceCfg(),       // 弹幕来源：douyin / drama
-  browserCfg: null,                     // 抓弹幕浏览器配置（server.js 启动时读入；惰性，不在模块加载时碰文件系统）
   dramaCfg: cfg.loadDramaCfg(),         // 短剧来源过滤配置：dedup / cooldown / scope / earlyMs
   drama: null,                          // 短剧采集器运行时状态（collector-drama 维护）
   dramaTotals: { total: 0, rate: 0, blocked: 0, funnel: { page: 0, emoji: 0, dup: 0, cool: 0, kw: 0, kept: 0 } }, // 短剧聚合数，writeState 用

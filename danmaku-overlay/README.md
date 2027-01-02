@@ -25,7 +25,7 @@
 
 **白天 / 夜间主题**：侧栏底部「主题」分段控件，点「白天」或「夜间」立刻切换（也支持 ←/→ 键）。
 默认是夜间；选过会记在本机面板浏览器的 `localStorage`（`dyget-theme`，另有 `dyget-shade` / `dyget-accent`）。
-面板默认由自研 WebView2 微型壳 `bin\control-center.exe` 打开，它的临时浏览器数据目录每次退出都会删掉，所以这三个值在关窗时由壳读回、连同窗口位置尺寸写进 `runtime\control-center-prefs.json`（≤1KB），下次打开在页面脚本运行前注入回 `localStorage`，不会闪默认色；旧的 `ui-profile` 里的选择不自动迁移，首次启动用默认 `dark / black / cyan`（想改初值可直接编辑该 JSON）。用 `DA_UI_SHELL=0`（或壳 exe 不存在）回退到 Edge/Chrome `--app` 时仍存在 `ui-profile` 里。
+面板默认由自研 WebView2 微型壳 `bin\control-center.exe` 打开，它的临时浏览器数据目录每次退出都会删掉，所以这三个值在关窗时由壳读回、连同窗口位置尺寸写进 `runtime\control-center-prefs.json`（≤1KB），下次打开在页面脚本运行前注入回 `localStorage`，不会闪默认色；旧的 `ui-profile` 里的选择不自动迁移，首次启动用默认 `dark / black / cyan`（想改初值可直接编辑该 JSON）。用 `DA_UI_SHELL=0`（或壳 exe 不存在）回退到 Chrome `--app` 时仍存在 `ui-profile` 里。
 两套配色都按 WCAG 2.2 AA 实算过：夜间正文 15.1:1、白天正文 17.5:1，控件轮廓 ≥3.9:1，占位符 5.1:1；
 颜色全部走 CSS 变量（`:root` 夜间 / `html[data-theme="light"]` 白天），切换只换变量不换布局，不闪屏也不影响正在跑的采集。
 
@@ -61,7 +61,7 @@ danmaku-overlay/
 │   ├── core/                采集与状态内核
 │   │   ├── config.js        命令行参数、路径常量、页面注入表达式、配置加载
 │   │   ├── state.js         共享状态、日志 ring、落盘
-│   │   ├── cdp.js           Edge/Chrome 调试通道（连接、启动、求值）
+│   │   ├── cdp.js           Chrome 调试通道（连接、启动、求值）
 │   │   ├── protobuf.js      抖音弹幕帧解码（纯函数）
 │   │   ├── filter.js        关键词过滤（只剩用户自己加的词）
 │   │   ├── text-clean.js    弹幕文本清洗：删表情占位符 [捂脸] 与渲染字体缺字形字符
@@ -125,10 +125,7 @@ danmaku-overlay/
 `rooms.json`（关注直播间）、
 `source-config.json`（当前来源 `{"source":"douyin"|"drama"}`，默认 `douyin`）、
 `drama-config.json`（短剧过滤：`{cooldown, scope, dedup, earlyMs}`）、
-`browser-config.json`（抓弹幕浏览器与面板小窗浏览器：`{type, exe, uiType, uiExe}`，默认 `{"type":"auto","exe":"","uiType":"auto","uiExe":""}`；
-`type`/`uiType` 取 `auto`（Edge 优先，没有 Edge 用 Chrome）/`edge`/`chrome`，`exe`/`uiExe` 填绝对路径时直接用它、覆盖类型探测；
-文件缺失/坏 JSON/非法值一律回退默认且不改写文件；改完重启控制端生效；`/api/state` 返回当前解析结果 `browserType`（`edge`/`chrome`/`null`）与 `browserExe`，
-控制中心总览「快捷操作」卡只读显示「浏览器：Edge / Chrome / 未找到」；profile 按类型分目录 `edge-profile-<端口>` / `chrome-profile-<端口>`，互不覆盖登录态，老 `edge-profile-9222` 原样保留、Chrome 首次需重新扫码登录）、
+抓弹幕浏览器固定用 Chrome（profile 目录 `chrome-profile-<端口>`，首次需扫码登录；`/api/state` 返回 `browserType`（`chrome`/`null`）与 `browserExe`，控制中心总览「快捷操作」卡只读显示「浏览器：Chrome / 未找到」）、
 `lossless-config.json`（小黄鸭手动保存的路径 `{"exe":"..."}`，没有则全自动检测）。
 
 弹幕来源：
@@ -289,8 +286,8 @@ danmaku-overlay/
 控制中心「总览」页的「关注直播间」栏收藏常看的主播（仅抖音来源显示），点条目就在**抓弹幕浏览器里原地切房**，不新开窗口/标签。
 收藏落盘 `runtime/rooms.json`（`{rooms:[{room, anchor, url, addedAt}]}`，最多 30 个，删掉文件即清空）。
 
-**为什么不能用普通 `<a href>`**：面板自己跑在独立的 WebView2 微型壳里（`bin\control-center.exe`，临时用户数据目录退出即删；回退路径才是 `ui-profile` 的 Edge/Chrome `--app` 窗口，可用 `DA_UI_BROWSER=edge|chrome` 或 `browser-config.json` 的 `uiType`/`uiExe` 选），和抓弹幕用的调试浏览器
-（`edge-profile-9222` 或 `chrome-profile-9222`，端口 9222，由 `browser-config.json` 的 `type`/`exe` 解析）不是同一个实例。普通链接只会在面板自己这边打开（新窗口请求会被壳交给系统默认浏览器），或者把面板自己导航走
+**为什么不能用普通 `<a href>`**：面板自己跑在独立的 WebView2 微型壳里（`bin\control-center.exe`，临时用户数据目录退出即删；回退路径才是 `ui-profile` 的 Chrome `--app` 窗口），和抓弹幕用的调试浏览器
+（`chrome-profile-9222`，固定 Chrome，端口 9222）不是同一个实例。普通链接只会在面板自己这边打开（新窗口请求会被壳交给系统默认浏览器），或者把面板自己导航走
 （触发 `pagehide` 一键退出），采集端根本看不到。
 
 实现：
@@ -308,13 +305,13 @@ danmaku-overlay/
 
 ## 控制中心微型壳（WebView2）
 
-控制中心小窗以前是 Edge/Chrome 的 `--app` 窗口，项目里因此多出一个 `ui-profile`（清过一次仍约 550M：Edge 自动下载的组件缓存、遥测与扩展残留，真正属于面板的不到 3M）。现在默认改为自研的 WebView2 微型壳 `bin\control-center.exe`（net48 WinForms，工程在 `app\ControlCenter\`，`app/control.html` 与 `/api/*` 未改），页面还是同一个控制中心，外壳换成系统的 WebView2 Runtime（与 Edge 同内核同版本）。
+控制中心小窗以前是 Chrome 的 `--app` 窗口，项目里因此多出一个 `ui-profile`（清过一次仍约 550M：自动下载的组件缓存、遥测与扩展残留，真正属于面板的不到 3M）。现在默认改为自研的 WebView2 微型壳 `bin\control-center.exe`（net48 WinForms，工程在 `app\ControlCenter\`，`app/control.html` 与 `/api/*` 未改），页面还是同一个控制中心，外壳换成系统的 WebView2 Runtime（与 Edge 同内核同版本）。
 
 - **占用**：`bin\` 新增 4 个文件（`control-center.exe`、`Microsoft.Web.WebView2.Core.dll`、`Microsoft.Web.WebView2.WinForms.dll`、`WebView2Loader.dll`）合计约 **1.0 MB**；外观与窗口几何存 `runtime\control-center-prefs.json`（≤1KB）；浏览器临时数据放 `%TEMP%\danmaku-control-center`，**启动前清空、正常关窗后删除**（清不掉时改用带 `-<pid>` 后缀的新目录，下次启动再清），稳态不占盘。旧的 `ui-profile` 不再被新壳使用，但回退路径还在用，确认新壳没问题后可手动删（清掉约 550M）。
 - **外观**：主题 / 明暗 / 强调色三键（`dyget-theme`、`dyget-shade`、`dyget-accent`）在关窗时由壳读回写进 `runtime\control-center-prefs.json`，下次启动在页面脚本运行前注入回 `localStorage`，不闪默认色；旧 `ui-profile` 里的选择不自动迁移，首次用默认 `dark / black / cyan`。
 - **窗口**：PerMonitorV2 DPI 感知；首次约 1180×840、最小 900×620、居中；记住位置尺寸与是否最大化（恢复时做屏幕可见性校验，越界回到居中默认）；标题跟随页面 `<title>`（默认「弹幕控制中心」）；标题栏深浅跟随面板主题（DWM）；禁用 DevTools、状态栏与缩放，保留右键菜单、`Ctrl+C`、F5。
 - **关闭**：点 X / Alt+F4 → 先调页面 `requestFullShutdown()`（先判 `typeof`，失败退化为 `sendBeacon('/api/shutdown-all')`）→ 约 250ms 后 Dispose WebView2、写 prefs、删临时目录 → 控制端约 1.8 秒后退出、8787 释放；F5 刷新仍是「刷新不退出」。面板里点「一键退出」、或控制端被 `一键关闭.bat` 关掉后，壳轮询 `/api/state` 连续 3 次失败会自动关窗退出。控制端没起来时先显示本地提示页并每 1.5 秒重试导航，控制端起来后自动进入。
-- **回退**：`DA_UI_SHELL=0` 或 `bin\control-center.exe` 不存在 → `控制中心.bat` 走原来的 Edge/Chrome `--app` + `ui-profile` 逻辑（`DA_UI_BROWSER` 仍只影响回退路径）；机器没装 WebView2 Runtime 时壳不报错，直接用系统默认浏览器打开面板后退出 0。
+- **回退**：`DA_UI_SHELL=0` 或 `bin\control-center.exe` 不存在 → `控制中心.bat` 走 Chrome `--app` + `ui-profile` 逻辑（没装 Chrome 就用系统默认浏览器）；机器没装 WebView2 Runtime 时壳不报错，直接用系统默认浏览器打开面板后退出 0。
 - **构建**：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-control-center.ps1`（探测 dotnet SDK → `dotnet build -c Release` → 复制 exe 与 3 个 DLL 到 `bin\`；首次构建需联网 restore `Microsoft.Web.WebView2` 到用户 NuGet 缓存）。`bin/` 下的壳产物与 `bin\danmaku-overlay.exe` 同策略：入库，免构建直接运行。
 - **隔离测试**：`control-center.exe --url http://127.0.0.1:8787/ --udf <临时目录> --prefs <临时json>` 可与生产隔离；`--selftest --result <json> [--seconds n]` 加载后在页面上下文探测标题、主题三键与 `/api/state`，写结果文件再正常关窗；`--selftest-reload`（先刷新一次再探测）与 `--selftest-eval <js>`（探测前先在页面执行一段脚本）是给自动化验收用的扩展。自动化测试请始终传临时 `--udf` / `--prefs`，别用默认目录。
 
@@ -352,16 +349,16 @@ npm run probe:memory                 # 长时间驻留内存探针（假时钟 4
 ## 换图标
 
 控制中心默认是 WebView2 微型壳窗口，**exe 内嵌图标、窗口与任务栏图标都取自 `app/assets/icon.ico`**（工程 `ApplicationIcon` + 运行时 `Icon.ExtractAssociatedIcon`，改图标后重跑 `tools\build-control-center.ps1` 即可）。
-回退到 Edge（或 Chrome，取决于 `DA_UI_BROWSER` / `browser-config.json`）的 `--app` 窗口时，**任务栏图标取自页面 favicon**（`/favicon.ico` → `app/assets/icon.ico`），改 `control.html` 引用的那套文件就行。
+回退到 Chrome 的 `--app` 窗口时，**任务栏图标取自页面 favicon**（`/favicon.ico` → `app/assets/icon.ico`），改 `control.html` 引用的那套文件就行。
 
 源文件两份：`icon.svg`（细节版，>=48px）和 `icon-small.svg`（小尺寸简化版，16/24/32px）。
 16px 只有 16 个像素，细节版三条弹幕之间的缝隙不到 1px，直接缩会糊成一坨，所以小尺寸单独出图。
 改了 svg 之后重出全套：
 
 ```bash
-# 1) 无头 Edge 把 svg 渲染成 1024 母版（--force-device-scale-factor=1 必须加，
+# 1) 无头 Chrome 把 svg 渲染成 1024 母版（--force-device-scale-factor=1 必须加，
 #    否则系统 150% 缩放会把画面放大 1.5 倍、截出来是放大的局部）
-"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new \
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new \
   --force-device-scale-factor=1 --default-background-color=00000000 \
   --window-size=1024,1024 --screenshot=app/assets/icon-master-big.png file:///.../icon.svg
 
@@ -390,7 +387,7 @@ node tools/make-icon.js app/assets/icon-master-big.png app/assets app/assets/ico
 - 弹幕窗是原生 exe `bin\danmaku-overlay.exe`（不依赖 powershell/控制台）；DIB 渲染与 `danmaku-dib.ps1` 已删除，
   没有 GPU 之外的回退引擎，GPU 初始化失败时弹幕窗直接退出（退出码 10）。
 - 控制中心默认由 `bin\control-center.exe`（WebView2 微型壳）打开，单实例（命名互斥体）；临时浏览器数据目录默认 `%TEMP%\danmaku-control-center`（启动前清空、正常关窗后删除，强杀残留的下次启动会清掉），外观与窗口几何在 `runtime\control-center-prefs.json`。
-  `DA_UI_SHELL=0` 或壳 exe 不存在时回退到旧的 Edge/Chrome `--app` 窗口（`ui-profile`）；没装 WebView2 Runtime 时壳直接用系统默认浏览器打开面板。改壳代码后需重新运行 `tools\build-control-center.ps1` 才会更新 `bin\` 里的 exe 与 DLL。
+  `DA_UI_SHELL=0` 或壳 exe 不存在时回退到旧的 Chrome `--app` 窗口（`ui-profile`）；没装 WebView2 Runtime 时壳直接用系统默认浏览器打开面板。改壳代码后需重新运行 `tools\build-control-center.ps1` 才会更新 `bin\` 里的 exe 与 DLL。
 - 根目录 `控制中心.bat` 通过 `start-bg.vbs`（ShellExecute + SW_HIDE）把控制端放进一个
   **窗口不可见、但确实存在**的控制台：bat 秒退、黑窗口自己关掉，日志在 `runtime/server.log`。
   不能用 `start /B`（和本窗口共用控制台，node 活着窗口就关不掉，关窗口会连带杀掉 node），

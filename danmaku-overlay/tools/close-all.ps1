@@ -1,6 +1,6 @@
 ﻿# 一键关闭弹幕叠加的所有服务（兜底脚本）
 # 优先走服务端接口让它正常退出；接口连不上（比如服务卡死）时再按命令行特征强杀。
-# 只匹配带本项目调试端口 + 项目路径的浏览器，不碰用户自己开的 Edge。
+# 只匹配带本项目调试端口 + 项目路径的浏览器，不碰用户自己开的 Chrome。
 $ErrorActionPreference = 'SilentlyContinue'
 
 try {
@@ -28,7 +28,7 @@ function Stop-ByMarker([string]$marker, [string]$nameFilter, [string]$label) {
   }
 }
 
-$browsers = @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" |
+$browsers = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
   Where-Object {
     $_.ProcessId -ne $PID -and $_.CommandLine -and
     $_.CommandLine.Contains('--remote-debugging-port=') -and

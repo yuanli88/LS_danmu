@@ -2,12 +2,11 @@
 
 // 一键退出用的进程清理。
 // 原则：只杀本项目自己拉起来的进程，按命令行特征精确匹配，不按进程名一刀切。
-// 抓弹幕浏览器用的是独立 user-data-dir（edge-profile-<port> / chrome-profile-<port>，随配置切换），
-// 面板浏览器用的是 ui-profile，两者命令行不同，所以这里不会误杀用户自己开的 Edge / Chrome。
+// 抓弹幕浏览器固定用 Chrome，使用独立 user-data-dir（chrome-profile-<port>）；
+// 面板浏览器用的是 ui-profile，两者命令行不同，所以这里不会误杀用户自己开的 Chrome。
 //
 // PowerShell 查询脚本里也带着同样的特征串，必须用 $PID 排除查询进程自己。
 
-const fs = require('fs');
 const { spawnSync } = require('child_process');
 const path = require('path');
 const cfg = require('./config');
@@ -57,20 +56,11 @@ function killTree(pids, label) {
   return n;
 }
 
-// 兜底强杀：CDP 优雅关闭失败时用。marker 用当前解析出的浏览器 profile 目录名
-// （edge-profile-<port> 或 chrome-profile-<port>，不含端口以外的路径差异）。
-// 进程名两种都认：解析失败或换过配置时，旧实例可能是另一个浏览器，不能漏杀
+// 兜底强杀：CDP 优雅关闭失败时用。marker 用抓弹幕 Chrome 的 profile 目录名
+// （chrome-profile-<port>），只查 Chrome 进程，不会漏杀也不会误杀别的浏览器
 function closeBrowser() {
-  const b = cfg.resolveBrowser(cfg.loadBrowserCfg(), fs.existsSync);
-  // 解析不出类型（比如配置的浏览器已被卸载）时两种 profile 都查一遍，宁可多查也不漏杀
-  const types = b.type ? [b.type] : ['edge', 'chrome'];
-  const pids = new Set();
-  for (const t of types) {
-    for (const pid of queryPids(path.basename(cfg.profileDir(t, cfg.PORT)), "Name='msedge.exe' OR Name='chrome.exe'")) {
-      pids.add(pid);
-    }
-  }
-  return killTree(Array.from(pids), '抓弹幕浏览器');
+  const pids = queryPids(path.basename(cfg.profileDir(cfg.PORT)), "Name='chrome.exe'");
+  return killTree(pids, '抓弹幕浏览器');
 }
 
 // 上一轮服务遗留的弹幕窗（本轮 runtime.overlay 里没有句柄，stopOverlay 管不到）。

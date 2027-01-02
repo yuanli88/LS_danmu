@@ -32,7 +32,7 @@ const opt = (n, d) => {
   return v && !v.startsWith('--') ? v : d;
 };
 
-// 探测端口自己解析；浏览器类型与 profile 目录跟 config 同源（runtime/browser-config.json），
+// 探测端口自己解析；profile 目录与 config 同源（固定 Chrome，chrome-profile-<端口>），
 // 但 profile 固定落在 ROOT 下，不受 config 的 --runtime 影响（probe 没有 --runtime 选项，这里只传自己的端口）
 const PORT = Number(opt('port', 9222));
 const MODE = flag('dump') ? 'dump' : 'watch';
@@ -101,14 +101,13 @@ async function hasDebug() {
   } catch { return false; }
 }
 
-// 与 cdp.launchBrowser 同源：浏览器解析和 Edge 专属开关都走 config，不在脚本里另抄一份候选列表
+// 与 cdp.launchBrowser 同源：Chrome 路径探测走 config，不在脚本里另抄一份候选列表
 function launch(url) {
-  const bcfg = cfg.loadBrowserCfg();
-  const b = cfg.resolveBrowser(bcfg, fs.existsSync);
-  if (!b.exe) {
-    throw new Error(`没找到可用的 Edge 或 Chrome（配置 type=${bcfg.type}${bcfg.exe ? '，exe=' + bcfg.exe : ''}，都试过了）`);
+  const chrome = cfg.resolveChrome(fs.existsSync);
+  if (!chrome.exe) {
+    throw new Error('没找到可用的 Chrome（试过：' + chrome.candidates.join('、') + '）');
   }
-  const profile = cfg.profileDir(b.type, PORT);
+  const profile = cfg.profileDir(PORT);
   fs.mkdirSync(profile, { recursive: true });
   const argv = [
     `--remote-debugging-port=${PORT}`,
@@ -119,9 +118,8 @@ function launch(url) {
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
   ];
-  if (b.type === 'edge') argv.push(...cfg.EDGE_ONLY_FLAGS);
   if (url) argv.push(url);
-  spawn(b.exe, argv, { detached: true, stdio: 'ignore' }).unref();
+  spawn(chrome.exe, argv, { detached: true, stdio: 'ignore' }).unref();
 }
 
 async function waitDebug(ms) {

@@ -27,7 +27,7 @@ const ICON_MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
-// Edge 的 --app 窗口任务栏图标取自页面 favicon，所以这里必须能拿到 icon.ico。
+// Chrome 的 --app 窗口任务栏图标取自页面 favicon，所以这里必须能拿到 icon.ico。
 // 顺带给一套 manifest，将来真要「安装成应用」也是现成的。
 function webmanifest() {
   const icon = (s, purpose) => ({
@@ -69,12 +69,12 @@ function sendAsset(res, name) {
   res.end(body);
 }
 
-// 当前生效的抓弹幕浏览器：只读解析 runtime/browser-config.json（小文件，每次 /api/state 现读即可），
-// 与 cdp.launchBrowser 同源（cfg.resolveBrowser）。解析异常不抛错，回退 null / ''；不写文件、不启动浏览器
+// 当前抓弹幕浏览器（固定 Chrome）：每次 /api/state 现查 Chrome 路径，解析异常不抛错，
+// 回退 null / ''；不写文件、不启动浏览器
 function currentBrowser() {
   try {
-    const b = cfg.resolveBrowser(cfg.loadBrowserCfg(), fs.existsSync);
-    return { type: b.type || null, exe: b.exe || '' };
+    const b = cfg.resolveChrome(fs.existsSync);
+    return { type: b.exe ? 'chrome' : null, exe: b.exe || '' };
   } catch {
     return { type: null, exe: '' };
   }
@@ -344,7 +344,7 @@ function startUi() {
           });
           return json(res, 200, out);
         }
-        // 常用直播间快速链接：不能用 <a> 直接跳——面板跑在 ui-profile 的 Edge app 里，
+        // 常用直播间快速链接：不能用 <a> 直接跳——面板跑在独立的 WebView2 壳 / ui-profile 的 Chrome app 里，
         // 跟抓弹幕的调试浏览器不是同一个实例，普通链接只会开错地方（或把面板自己导走）。
         // 统一让后端在抓弹幕浏览器里原地切房，复用同一个标签页与采集连接。
         if (p === '/api/open-room') {

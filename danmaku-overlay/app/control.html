@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>弹幕控制中心</title>
 <meta name="theme-color" content="#101012">
-<!-- 任务栏/窗口图标：Edge 的 --app 窗口取的就是这一套，换图标只改 assets/ 下的文件 -->
+<!-- 任务栏/窗口图标：Chrome 的 --app 窗口取的就是这一套，换图标只改 assets/ 下的文件 -->
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/icon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="/assets/icon-16.png">
@@ -436,7 +436,7 @@
     background:var(--banner-bg); border-bottom:1px solid var(--banner-line); color:var(--warn)}
   #offline.show{display:flex}
 
-  /* 响应式：Edge --app 窗口可拉伸。>=900px 左栏布局（默认）；<900px 侧栏变顶部横向导航，整页滚动 */
+  /* 响应式：Chrome --app 窗口可拉伸。>=900px 左栏布局（默认）；<900px 侧栏变顶部横向导航，整页滚动 */
   @media (max-width:899px){
     html,body{height:auto}
     body{display:block; overflow:auto}
@@ -659,7 +659,7 @@
         <button id="b-ls" title="启动小黄鸭（Lossless Scaling）补帧软件">启动小黄鸭</button>
         <button id="b-goto-log" type="button">查看日志</button>
       </div>
-      <!-- 抓弹幕浏览器：只读展示 /api/state 的 browserType/browserExe，改浏览器改 runtime/browser-config.json -->
+      <!-- 抓弹幕浏览器固定 Chrome：只读展示 /api/state 的 browserType/browserExe -->
       <p class="card-tips"><span id="s-browser-type">浏览器：—</span></p>
     </div>
     <div class="am-rooms only-dy" role="group" aria-labelledby="h-rooms">
@@ -814,7 +814,7 @@ let lsBusy = false;         // 「启动小黄鸭」请求在途（后端要等 
 // 外观：html[data-theme] 管明暗、html[data-shade] 管深色档位（black/gray/pure，仅深色生效）、
 // html[data-accent] 管强调色（CSS 里按 data-accent 切 --acc-*，再由 --signal 派生选中面/主按钮）。
 // 样式全部走 CSS 变量。三组选择存 localStorage（见 head 里的防闪脚本），
-// 顺手同步 <meta name="theme-color"> 与各按钮的 aria-pressed，Edge 的窗口边框/任务栏颜色跟着换。
+// 顺手同步 <meta name="theme-color"> 与各按钮的 aria-pressed，Chrome 的窗口边框/任务栏颜色跟着换。
 const ACCENTS = ['cyan', 'blue', 'indigo', 'purple', 'pink', 'red', 'amber', 'green', 'teal', 'graphite'];
 const SHADES = ['black', 'gray', 'pure'];
 // 浅色固定取 --bg；深色按档位取 --bg（缺省 black）
@@ -937,9 +937,9 @@ function paint(s){
   $('s-total').textContent = (st.danmakuTotal || 0) + ' 条';
   $('s-overlay').textContent = s.overlay ? '运行中' : '未启动';
   $('s-browser').textContent = s.browser ? '已打开' : '未打开';
-  // 抓弹幕浏览器只读展示：edge/chrome → Edge/Chrome，null → 未找到；旧后端没这字段时显示 —（重启控制端后生效）
+  // 抓弹幕浏览器固定 Chrome：chrome → Chrome，null → 未找到；旧后端没这字段时显示 —（重启控制端后生效）
   const bt = s.browserType;
-  $('s-browser-type').textContent = '浏览器：' + (bt === 'edge' ? 'Edge' : bt === 'chrome' ? 'Chrome' : bt === null ? '未找到' : '—');
+  $('s-browser-type').textContent = '浏览器：' + (bt === 'chrome' ? 'Chrome' : bt === null ? '未找到' : '—');
   $('s-browser-type').title = s.browserExe || '';
   // 顶栏运行时长
   if (Number.isFinite(s.uptime)) {

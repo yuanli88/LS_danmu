@@ -67,23 +67,11 @@ git clone https://github.com/yuanli88/DY-LS-Dan_mu.git
 | ------- | --------------------------------------------------------- |
 | 系统      | Windows 10 / 11                                           |
 | Node.js | 22+（用到全局 `fetch` 与 `WebSocket`）                           |
-| 浏览器     | Edge 或 Chrome（采集走调试端口 9222）；可用 `danmaku-overlay/runtime/browser-config.json` 指定 Edge/Chrome（默认 Edge 优先）；面板小窗可用环境变量 `DA_UI_BROWSER=edge/chrome` 切换（默认优先 Edge `--app`，都没有时退回默认浏览器）；Chrome 首次需扫码登录 |
+| 浏览器     | Chrome（抓弹幕走独立 profile 与调试端口 9222，首次需扫码登录；面板回退小窗也用它 `--app`）                       |
 | 短剧调试端口  | 9223（WebView2，由 `短剧播放器-调试.bat` 带起）                         |
 | 补帧      | 可选，任意工具都行，本工具不依赖它                                         |
 
 不需要 .NET SDK 或 Visual Studio，C# 渲染器由 PowerShell 现场编译。
-
-### 切换浏览器（Edge / Chrome）
-
-抓弹幕浏览器默认 Edge 优先（没装 Edge 才用 Chrome）。想固定用哪个，在 `danmaku-overlay/runtime/browser-config.json` 里写（文件不存在或写错一律按默认 `auto`，删掉文件就回默认，重启控制中心生效）：
-
-```json
-{ "type": "auto", "exe": "", "uiType": "auto", "uiExe": "" }
-```
-
-- `type`：抓弹幕浏览器，`auto`（默认）/ `edge` / `chrome`；`exe` 填绝对路径可直接指定浏览器主程序（覆盖 `type` 探测）。
-- `uiType` / `uiExe`：面板小窗（`--app`）用，语义同上；环境变量 `DA_UI_BROWSER=edge|chrome` 优先于它们。
-- profile 各自独立：Edge 用 `edge-profile-<端口>`（默认 `edge-profile-9222`），Chrome 用 `chrome-profile-<端口>`（默认 `chrome-profile-9222`）；老 `edge-profile-9222` 登录态原样保留，Chrome 首次打开需重新扫码登录，不迁移旧登录态。
 
 ## 已知限制
 
@@ -93,7 +81,7 @@ git clone https://github.com/yuanli88/DY-LS-Dan_mu.git
 - **只读聊天**：送礼、进场、点赞直接丢弃，画面上只有人说的话。
 - **画面清理只去网页层**：主播烧录进视频流的贴片/文字用 CSS 隐藏不掉；隐藏 `#BottomLayout` 会让窗口模式视频高度 +88px（H 全屏下无影响）。
 - **只覆盖主屏**：高缩放下按物理像素绘制，但弹幕窗是单窗口覆盖层，多屏时副屏不显示弹幕。
-- **浏览器画面卡顿 / 掉帧时，把浏览器切到独立显卡输出**：打开 Windows「设置 → 系统 → 屏幕 → 显示卡」，在应用列表里找到抓弹幕用的浏览器（Edge / Chrome，没有就点「添加桌面应用」添加浏览器主程序），点「选项 → GPU 首选项」改为**高性能**并保存，然后重启浏览器重新接入；双显卡笔记本上浏览器默认走核显是直播画面卡顿的常见原因。
+- **浏览器画面卡顿 / 掉帧时，把浏览器切到独立显卡输出**：打开 Windows「设置 → 系统 → 屏幕 → 显示卡」，在应用列表里找到 Chrome（没有就点「添加桌面应用」添加 `chrome.exe`），点「选项 → GPU 首选项」改为**高性能**并保存，然后重启浏览器重新接入；双显卡笔记本上浏览器默认走核显是直播画面卡顿的常见原因。
 - **不回放历史**：抖音只显示打开弹幕窗之后新抓到的弹幕；短剧从当前播放位置往后播，不回放点开始前 / 拖动前积压的旧弹幕。
 
 ## 更多文档

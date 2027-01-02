@@ -1,6 +1,6 @@
 'use strict';
 
-// Edge/Chrome 调试通道封装：连接管理、浏览器启动、页面选取、表达式求值。
+// Chrome 调试通道封装：连接管理、浏览器启动、页面选取、表达式求值。
 // 不碰弹幕解析，只负责「把命令发到页面、把事件拿回来」。
 
 const fs = require('fs');
@@ -70,15 +70,13 @@ async function hasDebug() {
   } catch { return false; }
 }
 
-// 启动抓弹幕浏览器。用哪个浏览器、用哪个 profile 目录都走 config 的解析结果：
-// Edge / Chrome 各自独立 profile（edge-profile-<port> / chrome-profile-<port>），登录态互不覆盖
+// 启动抓弹幕浏览器（固定 Chrome，profile 目录 chrome-profile-<port>）
 function launchBrowser(url) {
-  const bcfg = cfg.loadBrowserCfg();
-  const b = cfg.resolveBrowser(bcfg, fs.existsSync);
-  if (!b.exe) {
-    throw new Error(`没找到可用的 Edge 或 Chrome（配置 type=${bcfg.type}${bcfg.exe ? '，exe=' + bcfg.exe : ''}，都试过了）`);
+  const chrome = cfg.resolveChrome(fs.existsSync);
+  if (!chrome.exe) {
+    throw new Error('没找到可用的 Chrome（试过：' + chrome.candidates.join('、') + '）');
   }
-  const profile = cfg.profileDir(b.type, cfg.PORT);
+  const profile = cfg.profileDir(cfg.PORT);
   fs.mkdirSync(profile, { recursive: true });
   const argv = [
     `--remote-debugging-port=${cfg.PORT}`,
@@ -89,10 +87,8 @@ function launchBrowser(url) {
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
   ];
-  // Edge 专属开关（首次运行引导 / 静默登录）只在 Edge 下传，Chrome 不认这些特性名
-  if (b.type === 'edge') argv.push(...cfg.EDGE_ONLY_FLAGS);
   argv.push(url || cfg.LIVE_URL);
-  spawn(b.exe, argv, { detached: true, stdio: 'ignore' }).unref();
+  spawn(chrome.exe, argv, { detached: true, stdio: 'ignore' }).unref();
 }
 
 // 在抓弹幕浏览器里打开指定地址（常用直播间快速链接走这里，不能普通 <a> 跳转——
