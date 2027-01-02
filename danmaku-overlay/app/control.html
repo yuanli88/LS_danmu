@@ -671,7 +671,7 @@
       <div class="row">
         <input type="text" id="room-input" maxlength="300" aria-label="直播间链接或房间号" placeholder="粘贴直播间链接或房间号，回车添加">
         <button id="room-add" class="chip">添加</button>
-        <button id="room-cur" class="chip" title="点「开始抓弹幕」读到直播间后可收藏当前">收藏当前</button>
+        <button id="room-refresh" class="chip" title="刷新关注直播间是否正在直播">刷新状态</button>
         <span class="tip" id="room-sum"></span>
       </div>
       <div class="roomlist" id="roomlist"></div>
@@ -1418,18 +1418,27 @@ $('log-copy').onclick = async () => {
 // 关注直播间：快速链接不是 <a>，点击走后端在抓弹幕浏览器里原地切房。
 // 列表结构变化才重建，避免每秒刷新把 hover / 焦点冲掉
 let roomsSig = '';
+function syncRoomRefresh(rm, live, busy){
+  const list = (rm && rm.rooms) || [];
+  const checking = busy || !!(live && live.phase === 'checking');
+  const b = $('room-refresh');
+  b.disabled = !list.length || checking;
+  b.textContent = checking && list.length ? '刷新中…' : '刷新状态';
+  b.title = !list.length
+    ? '还没有关注直播间'
+    : checking ? '正在检测关注直播间是否在直播…' : '刷新关注直播间是否正在直播';
+}
 function renderRooms(rm, live){
   if (!rm) return;
   const list = rm.rooms || [];
   const curRoom = (snap && snap.state && snap.state.room) || '';
-  // 开播状态由后端检测一次后下发：true=直播中 false=未开播 null=检测失败，没有记录就不显示
+  // 开播状态由后端检测后下发：true=直播中 false=未开播 null=检测失败，没有记录就不显示
   const lv = (live && live.results) || {};
   const liveKey = (r) => lv[r.room] === true ? 'on' : lv[r.room] === false ? 'off' : lv[r.room] === null ? 'fail' : '';
-  $('room-cur').disabled = !curRoom;
-  $('room-cur').title = curRoom ? '把当前正在看的直播间加进常用' : '先点「开始抓弹幕」，读到当前直播间后才能收藏';
+  syncRoomRefresh(rm, live, liveBusy);
   $('room-sum').textContent = list.length
     ? ''
-    : '还没有关注直播间：进直播间后点「收藏当前」，或粘贴链接添加';
+    : '还没有关注直播间：粘贴直播间链接或房间号添加';
   const sig = curRoom + '|' + list.map((r) => r.room + ':' + (r.anchor || '') + ':' + liveKey(r)).join(',');
   if (sig === roomsSig) return;
   roomsSig = sig;
@@ -1487,7 +1496,46 @@ async function addRoom(){
 }
 $('room-add').onclick = addRoom;
 $('room-input').onkeydown = (e) => { if (e.key === 'Enter') addRoom(); };
-$('room-cur').onclick = () => post('/api/rooms/add', { current: true });
+$('room-refresh').onclick = () => refreshRoomsLive();
+
+// 刷新状态：强制重查关注直播间当前是否在播（后端 force=true 绕过 60 秒缓存）。
+// 请求在途时按钮保持「刷新中…」不可点，等 /api/state 的 roomsLive 从 checking 落地后提示结果。
+let liveBusy = false;
+let liveStartAt = 0;
+async function refreshRoomsLive(){
+  if (liveBusy || !snap) return;
+  const list = (snap.rooms && snap.rooms.rooms) || [];
+  if (!list.length) return;
+  liveBusy = true;
+  liveStartAt = (snap.roomsLive && snap.roomsLive.at) || 0;
+  syncRoomRefresh(snap.rooms, snap.roomsLive, true);
+  try {
+    const r = await fetch('/api/rooms/live/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  } catch (e) {
+    liveBusy = false;
+    syncRoomRefresh(snap.rooms, snap.roomsLive, false);
+    toast('刷新失败：' + e.message, 'err');
+  }
+}
+// 每次 /api/state 回来后检查后台检测是否已结束（at 变了才算新一轮落地，避免复用旧 done）
+function watchRoomsLive(s){
+  if (!liveBusy) return;
+  const lv = (s && s.roomsLive) || {};
+  if (lv.phase === 'checking') return;
+  if ((lv.at || 0) === liveStartAt) return;
+  liveBusy = false;
+  syncRoomRefresh(s.rooms, lv, false);
+  const list = (s.rooms && s.rooms.rooms) || [];
+  const res = lv.results || {};
+  const on = list.filter((r) => res[r.room] === true).length;
+  const fail = list.filter((r) => res[r.room] === null).length;
+  toast('已刷新开播状态：' + on + ' 个直播中' + (fail ? '，' + fail + ' 个检测失败' : ''), 'ok');
+}
 
 // 关键词列表：只渲染用户自己加的，内置的进场/点赞/送礼规则不放这里。
 // 命中数每秒都在涨，所以列表按关键词做 key 原地更新文本节点，不整表重建 ——
@@ -1610,6 +1658,7 @@ async function refresh(){
     const j = await r.json();
     askLiveOnce(j);
     paint(j);
+    watchRoomsLive(j);
     setOffline(false);
   }catch(e){
     $('dot').className = 'dot err';

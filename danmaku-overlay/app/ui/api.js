@@ -378,8 +378,11 @@ function startUi() {
           if (r.ok) console.log(r.note);
           return json(res, 200, Object.assign(r, { rooms: rooms.snapshot() }));
         }
-        // 打开控制中心时查一次收藏直播间的开播状态；检测异步进行，结果走 /api/state 的 roomsLive
-        if (p === '/api/rooms/live/check') return json(res, 200, roomLive.trigger());
+        // 关注直播间开播状态：打开控制中心自动查一次（走 60 秒缓存）；「刷新状态」按钮传 force=true 强制重查
+        if (p === '/api/rooms/live/check') {
+          const body = await readBody(req);
+          return json(res, 200, roomLive.trigger(body.force === true));
+        }
         if (p === '/api/start') {
           if (runtime.sourceCfg.source === 'drama') {
             // 短剧来源：先确认 9223 有播放页，再开始抓；真正的调度由 collector-drama.loop 做

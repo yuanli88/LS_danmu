@@ -1,6 +1,6 @@
 'use strict';
 
-// 关注直播间开播状态：控制中心打开时查一次，不常驻、不轮询。
+// 关注直播间开播状态：控制中心打开时查一次，之后由「刷新状态」按钮手动强制重查，不常驻、不轮询。
 //
 // 做法：Node 直接请求 https://live.douyin.com/<房间号> 的 SSR 页面，
 // 从页面内嵌 JSON 的 roomInfo.room.status 判断：2 = 直播中，4 = 未开播/已结束。
@@ -24,14 +24,21 @@ function snapshot() {
   return snap;
 }
 
-// 控制中心页面首次加载时调一次。正在检测或上次结果还在 TTL 内就直接复用，不出网。
-function trigger() {
+// 自动检查（打开控制中心）复用 TTL 内结果；force=true（点「刷新状态」）绕过 TTL 重新检测，
+// 并把旧结果清空，避免刷新期间还挂着上一轮的「直播中 / 未开播」。
+// 正在检测时重复触发直接复用这次进行中的请求。
+function trigger(force) {
   if (inflight) return { ok: true, checking: true, note: '' };
-  if (snap.at && now() - snap.at < TTL) return { ok: true, cached: true, note: '' };
-  snap = { phase: 'checking', at: snap.at, results: snap.results };
+  if (!force && snap.at && now() - snap.at < TTL) return { ok: true, cached: true, note: '' };
+  const firstRun = !snap.at;
+  snap = { phase: 'checking', at: snap.at, results: (force || firstRun) ? {} : snap.results };
   inflight = run().catch((e) => {
     console.log('直播间状态检测出错：' + (e && e.message ? e.message : e));
-  }).finally(() => { inflight = null; });
+  }).finally(() => {
+    inflight = null;
+    // 兜底：run 异常退出时不要永远停在 checking（否则前端按钮一直禁用）
+    if (snap.phase === 'checking') snap = { phase: 'done', at: now(), results: snap.results };
+  });
   return { ok: true, checking: true, note: '' };
 }
 

@@ -2074,3 +2074,14 @@ git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
 - 用法/生效：`DANMAKU_GPU_PRESENT` 取值 `full`（默认/未设/无效值）| `half`（=1/2，兼容旧配置）| `m/n`（`1<=m<n<=16`，如 `3/5`、`2/3`）；删掉变量即回退 `full`。运行中的弹幕窗仍是旧代码，重启弹幕窗后新 exe 生效。
 - 文档：`docs/TODO-fps-drop.md` 顶部状态行、第 2 节 O11 行、第 5 节 O11 追加「O11 扩展」完整实测证据、第 6 节顺序表第 6 行同步标注。
 - 未做项/风险：脏矩形与 LS 实测收益仍待用户 A/B；3/5 下 `lastFramePeriodMs` 会在约 6ms（不跳帧帧）与 12ms（跳帧帧）间交替，属预期；合成器时钟不可用时 `WaitNextVblank()` 退化为 `Thread.Sleep(8)`×(1+skips)，不严格锁定 vblank 数（仅异常回退路径）。
+
+---
+
+## 七十一、控制中心「收藏当前」改为「刷新状态」（2027-01-02）
+
+需求：「关注直播间」区的「收藏当前」按钮换成「刷新状态」，点击后刷新当前关注直播间是否正在直播。
+
+- `app/control.html`：移除 `#room-cur`（收藏当前）按钮与点击处理，改为 `#room-refresh`（刷新状态）。按钮在列表为空或检测进行中禁用，检测中显示「刷新中…」；点击后 `POST /api/rooms/live/check` 带 `{ force: true }`。详情随 `/api/state` 的 `roomsLive.phase` 轮询落地：检测完成后按新一轮 `at` 判定，提示「已刷新开播状态：N 个直播中（M 个检测失败）」，并重绘各行徽标。空列表提示改为「粘贴直播间链接或房间号添加」。
+- `app/core/room-live.js`：`trigger(force)` 支持强制刷新——`force=true` 绕过 60 秒 TTL，并先清空旧结果（避免刷新期间残留上一轮徽标）；进行中的检测仍复用；`run()` 异常兜底把 `checking` 落为 `done`，避免按钮永久禁用。
+- `app/ui/api.js`：`/api/rooms/live/check` 读取请求体，`force === true` 时传入 `roomLive.trigger(true)`；页面打开时的自动检查保持走 TTL 缓存。
+- 测试：`node tools/check-syntax.js` 26 个 JS 通过；`node --test tools/test/unit.test.js` 23/23 通过。
