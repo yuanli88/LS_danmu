@@ -11,3 +11,6 @@ runtime/
 
 # 运行期临时文件
 *.log
+
+# 更新 exe 时留下的旧版备份（bin/danmaku-overlay.prev-*.exe）
+*.prev-*.exe
